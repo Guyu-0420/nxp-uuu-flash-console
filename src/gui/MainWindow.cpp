@@ -246,7 +246,7 @@ void MainWindow::buildUi()
     deviceLayout->addWidget(m_hint);
     root->addWidget(deviceBox);
 
-    // 主体分两个 tab：「烧录」是常用流程；「高级」给维修 / 工程（脚本 / FAT），可用菜单隐藏。
+    // 主体分两个 tab：「烧录」是常用流程（含 FAT 补写）；「高级」给维修 / 工程（脚本），可用菜单隐藏。
     m_tabs = new QTabWidget;
     auto flashTab = new QWidget;
     auto flashLayout = new QVBoxLayout(flashTab);
@@ -364,12 +364,14 @@ void MainWindow::buildUi()
     leftCol->setSpacing(10);
     leftCol->addWidget(configBox, 1);
 
-    auto fatBox = new QGroupBox(QStringLiteral("FAT 分区文件（拖放写入）"));
+    // FAT 分区文件：产线也常用（写序列号 / MAC / 校准等差异化文件），故放「烧录」页右侧。
+    auto fatBox = new QGroupBox(QStringLiteral("FAT 分区文件（烧录完成后可选）"));
     auto fatLayout = new QVBoxLayout(fatBox);
     fatLayout->setSpacing(8);
 
     m_fatStatus = new QLabel(QStringLiteral(
-        "板子停在 Fastboot 后自动读取分区；也可以点「读取分区」。"));
+        "烧录完成后（板子停在 Fastboot）可往卡上 FAT 分区补写单个文件，不用重烧整卡。\n"
+        "板子在 Fastboot 时自动读取分区；也可以点「读取分区」。"));
     m_fatStatus->setWordWrap(true);
     m_fatStatus->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     fatLayout->addWidget(m_fatStatus);
@@ -381,11 +383,11 @@ void MainWindow::buildUi()
     m_fatPartBox->setVisible(false);
     m_fatReadBtn = new QPushButton(QStringLiteral("读取分区"));
     m_fatReadBtn->setToolTip(QStringLiteral(
-        "板子停在 Fastboot 时可用：运行 uuu 读板子分区表（mmc part），列出 FAT 分区。\\n"
+        "从「烧录」页选的 .wic 镜像读分区表，列出卡上的 FAT 分区（uuu 读不到板子的分区表）。\n"
         "只有一个 FAT 分区时直接拖文件即可；多个时在这里选择。"));
     m_fatWriteBtn = new QPushButton(QStringLiteral("选择文件写入…"));
     m_fatWriteBtn->setToolTip(QStringLiteral(
-        "选择电脑上的文件，写入所选 FAT 分区的根目录（uuu -b fat_write）。\\n"
+        "选择电脑上的文件，写入所选 FAT 分区的根目录（uuu -b fat_write）。\n"
         "只支持根目录，不支持子目录。"));
     auto fatRow = new QHBoxLayout;
     fatRow->setSpacing(8);
@@ -466,6 +468,7 @@ void MainWindow::buildUi()
     m_utilityResult->setWordWrap(true);
     m_utilityResult->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     taskLayout->addWidget(m_utilityResult);
+    taskLayout->addWidget(fatBox);
 
     m_sdInfo = new QLabel;
     m_sdInfo->setWordWrap(true);
@@ -496,15 +499,14 @@ void MainWindow::buildUi()
     connect(clearBtn, &QPushButton::clicked, m_log, &QPlainTextEdit::clear);
     connect(exportBtn, &QPushButton::clicked, this, &MainWindow::exportLog);
 
-    // 脚本 tab：选内置脚本或自定义 .lst；FAT 分区写入也是脚本级操作，一并放这里。
+    // 高级 tab：给维修 / 工程换 uuu 脚本（内置或自定义 .lst）。
     auto scriptTab = new QWidget;
     auto scriptLayout = new QVBoxLayout(scriptTab);
     scriptLayout->setContentsMargins(0, 8, 0, 0);
     scriptLayout->setSpacing(10);
     auto advBanner = new QLabel(QStringLiteral(
         "正常烧录不用进这一页，在「烧录」页操作即可。这一页给维修 / 工程用：\n"
-        "① 换 uuu 脚本：特殊流程（如 NAND 整包 UBI/UBIFS）选「自定义脚本文件…」指定 .lst；\n"
-        "② 往卡上已有的 FAT 分区补写单个文件，不用整卡重烧。"));
+        "跑特殊流程（如 NAND 整包 UBI/UBIFS）时，在下面「脚本」里选「自定义脚本文件…」指定 .lst。"));
     advBanner->setWordWrap(true);
     advBanner->setStyleSheet(QStringLiteral(
         "background:#fffaeb;color:#b54708;border:1px solid #fedf89;border-radius:8px;padding:10px;font-weight:400;"));
@@ -531,7 +533,6 @@ void MainWindow::buildUi()
     scriptHelp->setWordWrap(true);
     scriptHelp->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     scriptLayout->addWidget(scriptHelp);
-    scriptLayout->addWidget(fatBox);
     scriptLayout->addStretch(1);
 
     auto scriptScroll = new QScrollArea;
@@ -1916,11 +1917,11 @@ void MainWindow::updateUi()
         m_fatDrop->setActive(fbDevice && fatOk && !flashing && !extracting && !utilityRunning);
     }
     if (m_fatMedia)
-        m_fatMedia->setText(QStringLiteral("目标介质：%1（在「烧录」页修改）")
+        m_fatMedia->setText(QStringLiteral("目标介质：%1（在左侧「烧录配置」里修改）")
                                 .arg(mediaDisplayName(media)));
 }
 
-// 高级页给维修 / 工程用：默认显示，可在菜单「显示高级页」里隐藏，流水线工人不用管。
+// 高级页给维修 / 工程用（换 uuu 脚本）：默认显示，可在菜单「显示高级页」里隐藏，流水线工人不用管。
 void MainWindow::updateAdvancedTab()
 {
     if (!m_tabs || !m_advTab)
