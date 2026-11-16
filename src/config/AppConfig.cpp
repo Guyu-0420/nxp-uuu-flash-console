@@ -22,6 +22,21 @@ QString normalize(const QString& value)
     return out;
 }
 
+// 精确匹配优先。允许 IMX95 对上 MX95；拒绝 MX95 对上 MX952、MX8 对上 MX865。
+bool chipNamesMatch(const QString& have, const QString& want)
+{
+    if (have.isEmpty() || want.isEmpty())
+        return false;
+    if (have == want)
+        return true;
+    const QString& longer = have.size() >= want.size() ? have : want;
+    const QString& shorter = have.size() >= want.size() ? want : have;
+    if (!longer.endsWith(shorter))
+        return false;
+    const QChar prev = longer.at(longer.size() - shorter.size() - 1);
+    return !prev.isDigit();
+}
+
 // 一阶段支持的四块 i.MX 95 板，与官方镜像包里的 Bootloader 文件名一一对应。
 QVector<BoardProfile> defaultBoards()
 {
@@ -42,6 +57,18 @@ QVector<BoardProfile> defaultBoards()
     add(QStringLiteral("evk-imx95-15x15"), QStringLiteral("i.MX 95 EVK（15x15，LPDDR4X）"),
         QStringLiteral("imx-boot-imx95-15x15-lpddr4x-evk-sd.bin-flash_a55"));
     return boards;
+}
+
+QString defaultDownloadPage()
+{
+    return QStringLiteral(
+        "https://www.nxp.com/webapp/Download?colCode=LF_v6.18.37-2.1.0_MX95&appType=license");
+}
+
+QString defaultGuidePage()
+{
+    return QStringLiteral("https://www.nxp.com/document/guide/"
+                          "getting-started-with-the-frdm-imx95-pro-evaluation-board:GS-FRDM-IMX95-PRO");
 }
 
 // 介质固定顺序，界面下拉与 cfg 都按这个顺序显示。
@@ -106,6 +133,20 @@ bool AppConfig::resetAfterFlash() const { return m_resetAfterFlash; }
 bool AppConfig::verifyAfterFlash() const { return m_verifyAfterFlash; }
 QString AppConfig::language() const { return m_language; }
 bool AppConfig::chipConfigValid() const { return m_chipConfigValid; }
+bool AppConfig::apiEnabled() const { return m_apiEnabled; }
+int AppConfig::apiPort() const { return m_apiPort; }
+
+bool AppConfig::hasChip(const QString& chip) const
+{
+    const QString want = normalize(chip);
+    if (want.isEmpty())
+        return false;
+    for (const ChipConfig& cfg : m_chips) {
+        if (chipNamesMatch(normalize(cfg.name), want))
+            return true;
+    }
+    return false;
+}
 QString AppConfig::configError() const { return m_configError; }
 
 bool AppConfig::advancedTab() const { return m_advancedTab; }
@@ -169,6 +210,10 @@ void AppConfig::loadGlobal()
     m_resetAfterFlash = settings.value(QStringLiteral("Flash/ResetAfterFlash"), m_resetAfterFlash).toBool();
     m_verifyAfterFlash = settings.value(QStringLiteral("Flash/VerifyAfterFlash"), m_verifyAfterFlash).toBool();
     m_advancedTab = settings.value(QStringLiteral("Ui/AdvancedTab"), m_advancedTab).toBool();
+    m_apiEnabled = settings.value(QStringLiteral("Api/Enabled"), m_apiEnabled).toBool();
+    m_apiPort = settings.value(QStringLiteral("Api/Port"), m_apiPort).toInt();
+    if (m_apiPort <= 0 || m_apiPort > 65535)
+        m_apiPort = 8765;
     m_logDir = settings.value(QStringLiteral("Log/LogDir"), m_logDir).toString();
     if (m_logDir.isEmpty())
         m_logDir = QStringLiteral("logs");
@@ -194,6 +239,8 @@ void AppConfig::saveGlobal()
     settings.setValue(QStringLiteral("Flash/ResetAfterFlash"), m_resetAfterFlash);
     settings.setValue(QStringLiteral("Flash/VerifyAfterFlash"), m_verifyAfterFlash);
     settings.setValue(QStringLiteral("Ui/AdvancedTab"), m_advancedTab);
+    settings.setValue(QStringLiteral("Api/Enabled"), m_apiEnabled);
+    settings.setValue(QStringLiteral("Api/Port"), m_apiPort);
     settings.setValue(QStringLiteral("Log/LogDir"), m_logDir);
     settings.setValue(QStringLiteral("Data/Dir"), m_dataDir);
     settings.setValue(QStringLiteral("Device/TimeoutSeconds"), m_timeoutSeconds);
@@ -213,6 +260,8 @@ void AppConfig::writeDefaultChip()
     settings.setValue(QStringLiteral("media/default"), QStringLiteral("sd"));
     settings.setValue(QStringLiteral("image/bootloader"), QStringLiteral("*.bin imx-boot*"));
     settings.setValue(QStringLiteral("image/linux"), QStringLiteral("*.wic *.wic.zst"));
+    settings.setValue(QStringLiteral("download/page"), defaultDownloadPage());
+    settings.setValue(QStringLiteral("download/guide"), defaultGuidePage());
     const QVector<BoardProfile> boards = defaultBoards();
     settings.setValue(QStringLiteral("board/default"), QStringLiteral("frdm-imx95-pro"));
     settings.setValue(QStringLiteral("board/count"), boards.size());
@@ -264,6 +313,8 @@ void AppConfig::loadChips()
         chip.script = chip.scripts.value(chip.mediaDefault);
         chip.bootloaderFilter = settings.value(QStringLiteral("image/bootloader")).toString();
         chip.linuxFilter = settings.value(QStringLiteral("image/linux")).toString();
+        chip.downloadPage = settings.value(QStringLiteral("download/page")).toString();
+        chip.guidePage = settings.value(QStringLiteral("download/guide")).toString();
         chip.defaultBoardId = settings.value(QStringLiteral("board/default")).toString();
         const int boardCount = settings.value(QStringLiteral("board/count"), 0).toInt();
         for (int i = 0; i < boardCount; ++i) {
@@ -306,6 +357,8 @@ ChipConfig AppConfig::defaultChipConfig() const
     fallback.linuxFilter = QStringLiteral("*.wic *.wic.zst");
     fallback.boards = defaultBoards();
     fallback.defaultBoardId = QStringLiteral("frdm-imx95-pro");
+    fallback.downloadPage = defaultDownloadPage();
+    fallback.guidePage = defaultGuidePage();
     fallback.valid = true;
     return fallback;
 }
@@ -313,12 +366,23 @@ ChipConfig AppConfig::defaultChipConfig() const
 ChipConfig AppConfig::chipConfig(const QString& chip) const
 {
     const QString want = normalize(chip);
+    const ChipConfig* exact = nullptr;
+    const ChipConfig* loose = nullptr;
+    int looseLen = -1;
     if (!want.isEmpty()) {
         for (const ChipConfig& cfg : m_chips) {
             const QString have = normalize(cfg.name);
-            if (have == want || have.contains(want) || want.contains(have))
-                return cfg;
+            if (have == want)
+                exact = &cfg;
+            else if (chipNamesMatch(have, want) && have.size() > looseLen) {
+                loose = &cfg;
+                looseLen = have.size();
+            }
         }
     }
+    if (exact)
+        return *exact;
+    if (loose)
+        return *loose;
     return defaultChipConfig();
 }

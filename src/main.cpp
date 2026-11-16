@@ -1,6 +1,7 @@
 #include "gui/MainWindow.h"
 
 #include <QApplication>
+#include <QString>
 #include <QVector>
 
 int main(int argc, char* argv[])
@@ -13,7 +14,13 @@ int main(int argc, char* argv[])
     qRegisterMetaType<FlashError>();
     qRegisterMetaType<QVector<DeviceInfo>>();
 
+    bool headless = false;
+    for (int i = 1; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) == QLatin1String("--headless"))
+            headless = true;
+    }
     MainWindow window;
-    window.show();
+    if (!headless)
+        window.show();
     return app.exec();
 }

@@ -72,33 +72,30 @@ QString formatStamp()
     return QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss "));
 }
 
-FlashError detectCode(const QVector<DeviceInfo>& devices, const QString& error)
-{
-    if (error.contains(QStringLiteral("未找到")))
-        return FlashError::ToolMissing;
-    if (devices.isEmpty())
-        return FlashError::NoDevice;
-    if (devices.size() > 1)
-        return FlashError::MultiDevice;
-    if (!isFlashableDevice(devices.first()))
-        return FlashError::WrongDevice;
-    return FlashError::None;
-}
-
 } // namespace
 
 TaskManager::TaskManager(QObject* parent)
     : QObject(parent)
 {
     connect(&m_uuu, &UUUAdapter::devicesReady, this, &TaskManager::onDevices);
-    connect(&m_uuu, &UUUAdapter::output, this, &TaskManager::onOutput);
-    connect(&m_uuu, &UUUAdapter::stageChanged, this, &TaskManager::onStage);
-    connect(&m_uuu, &UUUAdapter::finished, this, &TaskManager::onFinished);
+    connect(&m_uuu, &UUUAdapter::output, this, [this](const QString& line) {
+        emit logLine(QString(), formatStamp() + line);
+    });
     connect(&m_uuu, &UUUAdapter::utilityFinished, this, &TaskManager::onUtilityFinished);
     connect(&m_uuu, &UUUAdapter::partitionsReady, this, &TaskManager::onPartitions);
     m_config.load();
     applyConfig();
     load();
+}
+
+TaskManager::~TaskManager()
+{
+    const auto jobs = m_jobs.values();
+    m_jobs.clear();
+    for (Job* job : jobs) {
+        delete job->log;
+        delete job;
+    }
 }
 
 AppConfig& TaskManager::config()
@@ -124,67 +121,130 @@ void TaskManager::detect(bool silent)
     m_uuu.listDevices();
 }
 
-QString TaskManager::submit(const FlashRequest& request)
+QString TaskManager::submitError() const
 {
-    if (isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())
-        return {};
-    if (m_devices.size() != 1 || !isFlashableDevice(m_devices.first()))
-        return {};
+    return m_submitError;
+}
 
-    const ChipConfig chip = m_config.chipConfig(m_devices.first().chip);
-    const QString media = request.media.isEmpty() ? chip.mediaDefault
-                                                : request.media.toLower();
-    // 脚本来源优先级：自定义 .lst > 指定内置脚本名 > cfg [script] 里该介质的内置脚本。
+bool TaskManager::isFlashTarget(const DeviceInfo& device) const
+{
+    return isSerialDownload(device.protocol) && m_config.hasChip(device.chip);
+}
+
+QStringList TaskManager::submit(const FlashRequest& request)
+{
+    m_submitError.clear();
+    if (isFlashing() || m_uuu.isRunning()) {
+        m_submitError = QStringLiteral("已有烧录或检测在进行");
+        return {};
+    }
+    if (!m_uuu.executableFound()) {
+        m_submitError = QStringLiteral("未找到 uuu");
+        return {};
+    }
+
+    const QString bootloader = QFileInfo(request.bootloaderPath).absoluteFilePath();
+    const QString image = QFileInfo(request.linuxImagePath).absoluteFilePath();
+    if (!QFileInfo::exists(bootloader)) {
+        m_submitError = QStringLiteral("Bootloader 不存在");
+        return {};
+    }
+    const QString media = request.media.isEmpty() ? QStringLiteral("sd") : request.media.toLower();
+    if (mediaNeedsImage(media) && !QFileInfo::exists(image)) {
+        m_submitError = QStringLiteral("镜像不存在");
+        return {};
+    }
+
+    QVector<DeviceInfo> targets;
+    for (const DeviceInfo& device : m_devices) {
+        if (!request.usbPath.isEmpty() && device.usbPath != request.usbPath)
+            continue;
+        if (isFlashTarget(device))
+            targets.push_back(device);
+    }
+    if (targets.isEmpty()) {
+        m_submitError = QStringLiteral("没有处于串行下载的已配置芯片");
+        return {};
+    }
+
+    m_lastBatch.clear();
+    QStringList ids;
+    for (const DeviceInfo& device : targets) {
+        const QString id = startJob(device, request);
+        if (!id.isEmpty())
+            ids << id;
+    }
+    if (ids.isEmpty())
+        m_submitError = QStringLiteral("没有启动任何烧录");
+    return ids;
+}
+
+QString TaskManager::startJob(const DeviceInfo& device, const FlashRequest& request)
+{
+    const ChipConfig chip = m_config.chipConfig(device.chip);
+    const QString media = request.media.isEmpty() ? chip.mediaDefault : request.media.toLower();
     QString script = chip.scripts.value(media, chip.script);
     if (!request.scriptName.isEmpty())
         script = request.scriptName;
     if (!request.scriptPath.isEmpty())
         script = request.scriptPath;
-    const QString bootloader = QFileInfo(request.bootloaderPath).absoluteFilePath();
-    const QString image = QFileInfo(request.linuxImagePath).absoluteFilePath();
-    if (!chip.valid || script.isEmpty() || !QFileInfo::exists(bootloader))
-        return {};
-    if (mediaNeedsImage(media) && !QFileInfo::exists(image))
+    if (!chip.valid || script.isEmpty())
         return {};
 
-    TaskRecord task;
-    task.id = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
-    task.startedAt = QDateTime::currentDateTime();
-    task.device = m_devices.first();
-    task.bootloaderPath = bootloader;
-    task.linuxImagePath = image;
-    task.boardName = request.boardName;
-    task.target = mediaDisplayName(media);
-    task.state = TaskState::Running;
-    task.stage = TaskStage::WaitDevice;
-    task.percent = 0;
-    task.logPath = QDir(logDirectory()).filePath(task.id + QStringLiteral(".log"));
-    QDir().mkpath(QFileInfo(task.logPath).absolutePath());
+    auto* job = new Job;
+    QString usbTag = device.usbPath;
+    usbTag.replace(QLatin1Char(':'), QLatin1Char('_'));
+    job->task.id = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"))
+        + QLatin1Char('_') + usbTag;
+    job->task.startedAt = QDateTime::currentDateTime();
+    job->task.device = device;
+    job->task.bootloaderPath = QFileInfo(request.bootloaderPath).absoluteFilePath();
+    job->task.linuxImagePath = QFileInfo(request.linuxImagePath).absoluteFilePath();
+    job->task.boardName = request.boardName;
+    job->task.target = mediaDisplayName(media);
+    job->task.state = TaskState::Running;
+    job->task.stage = TaskStage::WaitDevice;
+    job->task.percent = 0;
+    job->task.logPath = QDir(logDirectory()).filePath(job->task.id + QStringLiteral(".log"));
+    QDir().mkpath(QFileInfo(job->task.logPath).absolutePath());
+    job->log = new QFile(job->task.logPath);
+    if (!job->log->open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+        job->lastOutput = QStringLiteral("无法写入日志");
 
-    if (m_log.isOpen())
-        m_log.close();
-    m_log.setFileName(task.logPath);
-    if (!m_log.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
-        m_lastOutput = QStringLiteral("无法写入日志");
+    job->uuu = new UUUAdapter(this);
+    job->uuu->setTimeoutSeconds(m_config.timeoutSeconds());
+    if (!m_config.uuuPath().isEmpty())
+        job->uuu->setExecutable(m_config.uuuPath());
 
-    m_current = task;
-    m_lastOutput.clear();
-    m_cancelRequested = false;
-    m_history.prepend(task);
+    const QString id = job->task.id;
+    m_jobs.insert(id, job);
+    connect(job->uuu, &UUUAdapter::output, this, [this, id](const QString& line) {
+        onJobOutput(id, line);
+    });
+    connect(job->uuu, &UUUAdapter::stageChanged, this, [this, id](TaskStage stage, int percent) {
+        onJobStage(id, stage, percent);
+    });
+    connect(job->uuu, &UUUAdapter::finished, this, [this, id](int exitCode, bool success, FlashError error) {
+        onJobFinished(id, exitCode, success, error);
+    });
+
+    m_history.prepend(job->task);
+    m_lastBatch.push_back(job->task);
     persist();
-    emit taskChanged(task);
+    emit taskChanged(job->task);
 
     FlashRequest command = request;
-    command.bootloaderPath = bootloader;
-    command.linuxImagePath = image;
+    command.bootloaderPath = job->task.bootloaderPath;
+    command.linuxImagePath = job->task.linuxImagePath;
     command.media = media;
     command.scriptName = script;
+    command.usbPath = device.usbPath;
     command.target = mediaDisplayName(media);
     if (!mediaNeedsImage(media))
         command.linuxImagePath.clear();
-    onOutput(QStringLiteral("开始烧录：脚本 %1").arg(command.scriptName));
-    m_uuu.start(task.device, command);
-    return task.id;
+    onJobOutput(id, QStringLiteral("开始烧录：脚本 %1，USB %2").arg(script, device.usbPath));
+    job->uuu->start(device, command);
+    return id;
 }
 
 void TaskManager::verifyCrc(const FlashRequest& request)
@@ -224,7 +284,7 @@ void TaskManager::verifyCrc(const FlashRequest& request)
     m_utility = true;
     m_utilityTitle = QStringLiteral("读回校验");
     emit activityChanged();
-    emit logLine(m_current ? m_current->id : QString(),
+    emit logLine(QString(),
                   QStringLiteral("开始读回校验：uuu -b %1 %2（跳过前 8MB 启动区）").arg(scriptPath, image));
     m_uuu.runUtility({QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
                        QStringLiteral("-b"), scriptPath, image},
@@ -238,7 +298,7 @@ void TaskManager::resetDevice()
     m_utility = true;
     m_utilityTitle = QStringLiteral("重启设备");
     emit activityChanged();
-    emit logLine(m_current ? m_current->id : QString(),
+    emit logLine(QString(),
                   QStringLiteral("重启设备：uuu FB: reboot"));
     m_uuu.runUtility({QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
                        QStringLiteral("FB:"), QStringLiteral("reboot")},
@@ -298,7 +358,7 @@ void TaskManager::listFatPartitions(const QString& media)
     m_listingParts = true;
     m_utilityTitle = QStringLiteral("读取分区");
     emit activityChanged();
-    emit logLine(m_current ? m_current->id : QString(),
+    emit logLine(QString(),
                   QStringLiteral("读取 %1 分区表：uuu -b list_parts.lst")
                       .arg(mediaDisplayName(key)));
     m_uuu.listPartitions(scriptPath);
@@ -320,7 +380,7 @@ void TaskManager::writeFatFile(const QString& filePath, const QString& media,
     m_utility = true;
     m_utilityTitle = QStringLiteral("写入 FAT 分区文件");
     emit activityChanged();
-    emit logLine(m_current ? m_current->id : QString(),
+    emit logLine(QString(),
                   QStringLiteral("写入 FAT 分区：uuu -b fat_write %1 mmc %2 %3")
                       .arg(QFileInfo(filePath).fileName(), devicePartition, name));
     m_uuu.runUtility({QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
@@ -332,10 +392,18 @@ void TaskManager::writeFatFile(const QString& filePath, const QString& media,
 
 void TaskManager::cancel(const QString& taskId)
 {
-    if (!m_current || m_current->id != taskId || m_current->state != TaskState::Running)
+    Job* job = m_jobs.value(taskId, nullptr);
+    if (!job || job->task.state != TaskState::Running)
         return;
-    m_cancelRequested = true;
-    m_uuu.cancel();
+    job->cancelRequested = true;
+    job->uuu->cancel();
+}
+
+void TaskManager::cancelAll()
+{
+    const QStringList ids = m_jobs.keys();
+    for (const QString& id : ids)
+        cancel(id);
 }
 
 void TaskManager::setBootChecked(const QString& taskId, bool checked)
@@ -344,8 +412,8 @@ void TaskManager::setBootChecked(const QString& taskId, bool checked)
         if (task.id != taskId || task.state != TaskState::Succeeded)
             continue;
         task.bootChecked = checked;
-        if (m_current && m_current->id == taskId)
-            m_current->bootChecked = checked;
+        if (Job* job = m_jobs.value(taskId, nullptr))
+            job->task.bootChecked = checked;
         persist();
         emit taskChanged(task);
         return;
@@ -361,13 +429,25 @@ void TaskManager::setExecutable(const QString& path)
 void TaskManager::beginQuit()
 {
     m_quitting = true;
-    if (m_current && m_current->state == TaskState::Running)
-        cancel(m_current->id);
+    cancelAll();
 }
 
 QVector<TaskRecord> TaskManager::history() const
 {
     return m_history;
+}
+
+QVector<TaskRecord> TaskManager::running() const
+{
+    QVector<TaskRecord> tasks;
+    for (Job* job : m_jobs)
+        tasks.push_back(job->task);
+    return tasks;
+}
+
+QVector<TaskRecord> TaskManager::lastBatch() const
+{
+    return m_lastBatch;
 }
 
 void TaskManager::reloadHistory()
@@ -398,7 +478,7 @@ bool TaskManager::isDetecting() const
 
 bool TaskManager::isFlashing() const
 {
-    return m_current && m_current->state == TaskState::Running;
+    return !m_jobs.isEmpty();
 }
 
 bool TaskManager::isUtilityRunning() const
@@ -513,7 +593,7 @@ void TaskManager::onDevices(QVector<DeviceInfo> devices, QString error)
     m_detecting = false;
     m_devices = devices;
     m_detectError = error;
-    m_detectErrorCode = detectCode(devices, error);
+    m_detectErrorCode = classifyDetect(devices, error);
     emit devicesChanged(devices);
     emit activityChanged();
 }
@@ -533,28 +613,34 @@ void TaskManager::onPartitions(QVector<FatPartition> partitions, QString error)
     emit activityChanged();
 }
 
-void TaskManager::onOutput(const QString& line)
+void TaskManager::onJobOutput(const QString& id, const QString& line)
 {
-    if (!m_current || m_current->state != TaskState::Running)
+    Job* job = m_jobs.value(id, nullptr);
+    if (!job || job->task.state != TaskState::Running)
         return;
-    m_lastOutput = line;
-    const QString stamped = formatStamp() + line;
-    if (m_log.isOpen()) {
-        m_log.write(stamped.toUtf8());
-        m_log.write("\n", 1);
-        m_log.flush();
+    job->lastOutput = line;
+    const QString stamped = formatStamp() + QStringLiteral("[%1] %2").arg(job->task.device.usbPath, line);
+    if (job->log && job->log->isOpen()) {
+        job->log->write(stamped.toUtf8());
+        job->log->write("\n", 1);
+        job->log->flush();
     }
-    emit logLine(m_current->id, stamped);
+    emit logLine(id, stamped);
 }
 
-void TaskManager::onStage(TaskStage stage, int percent)
+void TaskManager::onJobStage(const QString& id, TaskStage stage, int percent)
 {
-    if (!m_current || m_current->state != TaskState::Running)
+    Job* job = m_jobs.value(id, nullptr);
+    if (!job || job->task.state != TaskState::Running)
         return;
-    m_current->stage = stage;
-    m_current->percent = percent;
-    replaceHistory(*m_current);
-    emit taskChanged(*m_current);
+    job->task.stage = stage;
+    job->task.percent = percent;
+    replaceHistory(job->task);
+    for (TaskRecord& item : m_lastBatch) {
+        if (item.id == id)
+            item = job->task;
+    }
+    emit taskChanged(job->task);
 }
 
 void TaskManager::onUtilityFinished(int exitCode, bool success, QString message)
@@ -565,34 +651,55 @@ void TaskManager::onUtilityFinished(int exitCode, bool success, QString message)
     emit utilityFinished(m_utilityTitle, success, message);
 }
 
-void TaskManager::onFinished(int exitCode, bool success, FlashError error)
+void TaskManager::onJobFinished(const QString& id, int exitCode, bool success, FlashError error)
 {
-    if (!m_current || m_current->state != TaskState::Running)
+    Job* job = m_jobs.value(id, nullptr);
+    if (!job || job->task.state != TaskState::Running)
         return;
-    m_current->endedAt = QDateTime::currentDateTime();
-    m_current->exitCode = exitCode;
-    if (m_cancelRequested || error == FlashError::Cancelled) {
-        m_current->state = TaskState::Cancelled;
-        m_current->errorCode = FlashError::Cancelled;
-        m_current->message = QStringLiteral("已取消");
+    job->task.endedAt = QDateTime::currentDateTime();
+    job->task.exitCode = exitCode;
+    if (job->cancelRequested || error == FlashError::Cancelled) {
+        job->task.state = TaskState::Cancelled;
+        job->task.errorCode = FlashError::Cancelled;
+        job->task.message = QStringLiteral("已取消");
     } else if (success) {
-        m_current->state = TaskState::Succeeded;
-        m_current->errorCode = FlashError::None;
-        m_current->stage = TaskStage::Finish;
-        m_current->percent = 100;
-        m_current->message.clear();
+        job->task.state = TaskState::Succeeded;
+        job->task.errorCode = FlashError::None;
+        job->task.stage = TaskStage::Finish;
+        job->task.percent = 100;
+        job->task.message.clear();
     } else {
-        m_current->state = TaskState::Failed;
-        m_current->errorCode = error == FlashError::None ? FlashError::FlashImageFailed : error;
-        m_current->message = m_lastOutput.isEmpty() ? QStringLiteral("烧录失败") : m_lastOutput;
+        job->task.state = TaskState::Failed;
+        job->task.errorCode = error == FlashError::None ? FlashError::FlashImageFailed : error;
+        job->task.message = job->lastOutput.isEmpty() ? QStringLiteral("烧录失败") : job->lastOutput;
     }
-    if (m_log.isOpen())
-        m_log.close();
-    m_cancelRequested = false;
-    replaceHistory(*m_current);
+    if (job->log)
+        job->log->close();
+    replaceHistory(job->task);
+    for (TaskRecord& item : m_lastBatch) {
+        if (item.id == id)
+            item = job->task;
+    }
     persist();
-    const TaskRecord done = *m_current;
+    const TaskRecord done = job->task;
+    job->uuu->deleteLater();
+    delete job->log;
+    m_jobs.remove(id);
+    delete job;
     emit taskChanged(done);
-    if (!m_quitting)
+    if (m_jobs.isEmpty() && !m_quitting)
         detect();
+}
+
+FlashError TaskManager::classifyDetect(const QVector<DeviceInfo>& devices, const QString& error) const
+{
+    if (error.contains(QStringLiteral("未找到")))
+        return FlashError::ToolMissing;
+    if (devices.isEmpty())
+        return FlashError::NoDevice;
+    for (const DeviceInfo& device : devices) {
+        if (isFlashTarget(device))
+            return FlashError::None;
+    }
+    return FlashError::WrongDevice;
 }

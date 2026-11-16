@@ -24,6 +24,8 @@ struct ChipConfig {
     QString linuxFilter;
     QString defaultBoardId;
     QVector<BoardProfile> boards;
+    QString downloadPage;
+    QString guidePage;
     bool valid = false;
 
     // 去重后的内置脚本名（取 [script] 的值，保持稳定顺序），供界面「脚本」下拉使用。
@@ -80,7 +82,11 @@ public:
     bool advancedTab() const;
     void setAdvancedTab(bool on);
 
+    bool apiEnabled() const;
+    int apiPort() const;
+
     bool chipConfigValid() const;
+    bool hasChip(const QString& chip) const;
     QString configError() const;
 
     ChipConfig chipConfig(const QString& chip) const;
@@ -104,7 +110,9 @@ private:
     int m_timeoutSeconds = 30;
     bool m_resetAfterFlash = true;
     bool m_verifyAfterFlash = true;
-    bool m_advancedTab = true;
+    bool m_advancedTab = false;
+    bool m_apiEnabled = true;
+    int m_apiPort = 8765;
     QString m_language = QStringLiteral("zh_CN");
     QVector<ChipConfig> m_chips;
     bool m_chipConfigValid = false;

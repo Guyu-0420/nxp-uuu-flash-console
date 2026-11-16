@@ -85,11 +85,9 @@ void UUUAdapter::setTimeoutSeconds(int seconds)
 
 QString UUUAdapter::resolveExecutable() const
 {
-    // 用户用菜单「UUU 路径」指定的路径优先；指定的路径失效时回落到随程序打包的 uuu.exe。
-    if (!m_override.isEmpty() && QFileInfo::exists(m_override))
-        return QFileInfo(m_override).absoluteFilePath();
+    if (!m_override.isEmpty())
+        return QFileInfo::exists(m_override) ? QFileInfo(m_override).absoluteFilePath() : QString();
 
-    // 程序自己去找：exe 同目录的 uuu.exe（随程序打包）。
     const QString name = toolFileName();
     const QString local = QDir(QCoreApplication::applicationDirPath()).filePath(name);
     if (QFileInfo::exists(local))
@@ -150,7 +148,6 @@ void UUUAdapter::listPartitions(const QString& scriptPath)
 
 void UUUAdapter::start(const DeviceInfo& device, const FlashRequest& request)
 {
-    Q_UNUSED(device);
     if (isRunning())
         return;
     const QString exe = resolveExecutable();
@@ -173,6 +170,8 @@ void UUUAdapter::start(const DeviceInfo& device, const FlashRequest& request)
 
     const QString script = request.scriptName.isEmpty() ? QStringLiteral("sd_all") : request.scriptName;
     QStringList args;
+    if (!device.usbPath.isEmpty())
+        args << QStringLiteral("-m") << device.usbPath;
     if (m_timeoutSeconds > 0) {
         args << QStringLiteral("-t") << QString::number(m_timeoutSeconds)
              << QStringLiteral("-T") << QString::number(m_timeoutSeconds);

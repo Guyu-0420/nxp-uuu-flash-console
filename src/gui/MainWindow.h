@@ -1,5 +1,6 @@
 #pragma once
 
+#include "api/FlashApiServer.h"
 #include "config/AppConfig.h"
 #include "config/FlashPreset.h"
 #include "gui/DropZone.h"
@@ -9,9 +10,13 @@
 #include <QCloseEvent>
 #include <QAction>
 #include <QComboBox>
+#include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMainWindow>
+#include <QTextEdit>
+#include <QNetworkAccessManager>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -48,10 +53,15 @@ private:
     void chooseBootloader();
     void chooseLinux();
     void chooseUuu();
+    void downloadUuu();
     void exportLog();
     void openHistory();
     void chooseDataDir();
     void goMaskrom();
+    void openDownloadPage();
+    void openGettingStarted();
+    void showGuide(int index);
+    void openGuideTarget();
     void chooseZip();
     void importConfig();
     void exportConfig();
@@ -78,6 +88,7 @@ private:
                                 const QString& preselect);
 
     TaskManager m_tasks;
+    FlashApiServer* m_api = nullptr;
     TaskRecord m_task;
     bool m_holdResult = false;
 
@@ -91,6 +102,8 @@ private:
 
     QLineEdit* m_bootEdit = nullptr;
     QLineEdit* m_linuxEdit = nullptr;
+    QLabel* m_bootName = nullptr;
+    QLabel* m_linuxName = nullptr;
     QLabel* m_bootMissing = nullptr;
     QLabel* m_linuxMissing = nullptr;
     QPushButton* m_bootBrowse = nullptr;
@@ -115,6 +128,9 @@ private:
     QPushButton* m_zipBtn = nullptr;
     QLabel* m_versionHint = nullptr;
 
+    QLabel* m_jobKind = nullptr;
+    QLabel* m_jobDetail = nullptr;
+    QLabel* m_jobScript = nullptr;
     QPushButton* m_startBtn = nullptr;
     QPushButton* m_cancelBtn = nullptr;
     QVector<QLabel*> m_steps;
@@ -129,8 +145,18 @@ private:
 
     QPlainTextEdit* m_log = nullptr;
     QTabWidget* m_tabs = nullptr;
+    QWidget* m_flashTab = nullptr;
+    QWidget* m_guideTab = nullptr;
+    QListWidget* m_guideList = nullptr;
+    QGroupBox* m_guideCard = nullptr;
+    QTextEdit* m_guideHow = nullptr;
+    QPushButton* m_guideGo = nullptr;
+    int m_guideTarget = 0;
     QWidget* m_advTab = nullptr;
     QAction* m_advAction = nullptr;
+    QNetworkAccessManager m_network;
+    QNetworkReply* m_downloadReply = nullptr;
+    QString m_downloadPath;
 
     BspExtractor m_extractor;
     QString m_extractDir;

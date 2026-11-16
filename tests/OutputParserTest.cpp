@@ -142,7 +142,7 @@ void OutputParserTest::verifyLineHasVerifyEvidence()
 void OutputParserTest::flashErrorTextMatchesDoc()
 {
     QCOMPARE(flashErrorText(FlashError::ToolMissing), QStringLiteral("未找到 uuu.exe"));
-    QCOMPARE(flashErrorText(FlashError::WrongDevice), QStringLiteral("当前不是串行下载模式（SDPS）"));
+    QCOMPARE(flashErrorText(FlashError::WrongDevice), QStringLiteral("当前不是串行下载模式（SDPS/SDP）"));
     QCOMPARE(flashErrorText(FlashError::Cancelled), QStringLiteral("已取消"));
     QCOMPARE(flashErrorName(FlashError::WaitFastbootTimeout),
              QStringLiteral("WaitFastbootTimeout"));

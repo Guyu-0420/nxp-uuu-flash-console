@@ -126,8 +126,8 @@ void AppConfigTest::advancedTabDefault()
 {
     AppConfig config;
     config.load();
-    // 高级页默认显示；可用菜单「显示高级页」隐藏，状态写进 config.ini 的 Ui/AdvancedTab。
-    QVERIFY(config.advancedTab());
+    // 高级页默认隐藏；菜单「显示高级页」可打开，状态写进 config.ini 的 Ui/AdvancedTab。
+    QVERIFY(!config.advancedTab());
 }
 
 QTEST_GUILESS_MAIN(AppConfigTest)

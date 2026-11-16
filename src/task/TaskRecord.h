@@ -57,6 +57,7 @@ struct FlashRequest {
     QString media = QStringLiteral("sd");
     QString scriptName;  // 内置脚本名；空时按介质取 cfg [script]
     QString scriptPath;   // 自定义 .lst 脚本路径；非空时优先于 scriptName
+    QString usbPath;      // 空 = 所有处于串行下载的已配置芯片
     QString target = QStringLiteral("SD");
 };
 
@@ -146,10 +147,16 @@ inline bool mediaSupportsFat(const QString& media)
     return key == QLatin1String("sd") || key == QLatin1String("emmc");
 }
 
-// 是否可烧录只看协议：芯片名由加载的 cfg 决定（可能匹配 MX91/MX93/MX865/MX95）。
+// 串行下载：i.MX 8/9 的 SDPS，以及 i.MX 8M Mini / Quad 的 SDP。FB 是烧录中转，不能当开始状态。
+inline bool isSerialDownload(const QString& protocol)
+{
+    const QString key = protocol.toUpper();
+    return key == QLatin1String("SDPS") || key == QLatin1String("SDP");
+}
+
 inline bool isFlashableDevice(const DeviceInfo& device)
 {
-    return device.protocol.compare(QStringLiteral("SDPS"), Qt::CaseInsensitive) == 0;
+    return isSerialDownload(device.protocol);
 }
 
 inline QString taskStateName(TaskState state)
@@ -220,8 +227,8 @@ inline QString flashErrorText(FlashError error)
     case FlashError::None: return QString();
     case FlashError::ToolMissing: return QStringLiteral("未找到 uuu.exe");
     case FlashError::NoDevice: return QStringLiteral("未连接");
-    case FlashError::WrongDevice: return QStringLiteral("当前不是串行下载模式（SDPS）");
-    case FlashError::MultiDevice: return QStringLiteral("第一阶段只支持单板");
+    case FlashError::WrongDevice: return QStringLiteral("当前不是串行下载模式（SDPS/SDP）");
+    case FlashError::MultiDevice: return QStringLiteral("检测到多台设备");
     case FlashError::ConfigMissing: return QStringLiteral("配置不完整");
     case FlashError::LoadBootloaderFailed: return QStringLiteral("载入 Bootloader 失败");
     case FlashError::WaitFastbootTimeout: return QStringLiteral("等待 Fastboot 超时");

@@ -6,7 +6,19 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets)
+
+file(GLOB UVS_CHIP_CFGS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*-config.cfg")
+
+function(uvs_copy_configs target)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
+            ${UVS_CHIP_CFGS}
+            "$<TARGET_FILE_DIR:${target}>"
+        COMMAND_EXPAND_LISTS
+    )
+endfunction()
 
 add_executable(uuu-flash-console
     src/main.cpp
@@ -29,6 +41,8 @@ add_executable(uuu-flash-console
     src/uuu/UUUAdapter.cpp
     src/uuu/ScriptBuilder.h
     src/uuu/ScriptBuilder.cpp
+    src/api/FlashApiServer.h
+    src/api/FlashApiServer.cpp
     src/gui/AppIcon.h
     src/gui/AppIcon.cpp
     src/gui/DropZone.h
@@ -40,18 +54,9 @@ add_executable(uuu-flash-console
 )
 
 target_include_directories(uuu-flash-console PRIVATE src)
-target_link_libraries(uuu-flash-console PRIVATE Qt6::Widgets)
+target_link_libraries(uuu-flash-console PRIVATE Qt6::Network Qt6::Widgets)
 
-# 配置文件放在 exe 同目录，与 RKDevTool 一致。
-add_custom_command(TARGET uuu-flash-console POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
-        "${CMAKE_CURRENT_SOURCE_DIR}/imx95-config.cfg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/imx91-config.cfg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/imx93-config.cfg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/imx8mplus-config.cfg"
-        "$<TARGET_FILE_DIR:uuu-flash-console>"
-)
+uvs_copy_configs(uuu-flash-console)
 
 # uuu.exe 随程序打包：程序启动时会在自己所在目录找 uuu.exe，所以发布包必须把它放在 exe 同目录。
 # 优先用 -DUUU_EXE=<路径> 指定；否则依次查 third_party/uuu/uuu.exe 和 UUU_PATH 环境变量。找不到只警告，不影响编译。
@@ -76,18 +81,12 @@ if(UUU_EXE AND EXISTS "${UUU_EXE}")
 else()
     message(WARNING
         "未找到 uuu.exe：请放到 third_party/uuu/uuu.exe，或用 -DUUU_EXE=<路径> 指定；"
-        "发布包需把 uuu.exe 与 uuu-flash-console.exe 放在同一目录。")
+        "发布包需把 uuu.exe 与 uuu-flash-console.exe 放在同一目录（也可在界面用菜单「下载 UUU」获取）。")
 endif()
 
 # 打包：cmake --install 把 exe、配置与 uuu.exe 装到同一目录。
 install(TARGETS uuu-flash-console RUNTIME DESTINATION .)
-install(FILES
-    "${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
-    "${CMAKE_CURRENT_SOURCE_DIR}/imx95-config.cfg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/imx91-config.cfg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/imx93-config.cfg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/imx8mplus-config.cfg"
-    DESTINATION .)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config.ini" ${UVS_CHIP_CFGS} DESTINATION .)
 if(UUU_EXE AND EXISTS "${UUU_EXE}")
     install(FILES "${UUU_EXE}" DESTINATION .)
 endif()
@@ -204,15 +203,7 @@ if(BUILD_TESTING)
     target_include_directories(app-config-tests PRIVATE src)
     target_link_libraries(app-config-tests PRIVATE Qt6::Test)
     add_test(NAME app-config-tests COMMAND app-config-tests)
-    add_custom_command(TARGET app-config-tests POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
-            "${CMAKE_CURRENT_SOURCE_DIR}/imx95-config.cfg"
-            "${CMAKE_CURRENT_SOURCE_DIR}/imx91-config.cfg"
-            "${CMAKE_CURRENT_SOURCE_DIR}/imx93-config.cfg"
-            "${CMAKE_CURRENT_SOURCE_DIR}/imx8mplus-config.cfg"
-            "$<TARGET_FILE_DIR:app-config-tests>"
-    )
+    uvs_copy_configs(app-config-tests)
     if(WIN32)
         uvs_copy_runtime_dlls(app-config-tests)
     endif()
