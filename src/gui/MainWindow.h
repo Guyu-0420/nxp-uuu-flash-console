@@ -12,7 +12,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
-#include <QNetworkAccessManager>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -49,7 +48,6 @@ private:
     void chooseBootloader();
     void chooseLinux();
     void chooseUuu();
-    void downloadUuu();
     void exportLog();
     void openHistory();
     void chooseDataDir();
@@ -135,9 +133,6 @@ private:
     QTabWidget* m_tabs = nullptr;
     QWidget* m_advTab = nullptr;
     QAction* m_advAction = nullptr;
-    QNetworkAccessManager m_network;
-    QNetworkReply* m_downloadReply = nullptr;
-    QString m_downloadPath;
 
     BspExtractor m_extractor;
     QString m_extractDir;

@@ -85,9 +85,11 @@ void UUUAdapter::setTimeoutSeconds(int seconds)
 
 QString UUUAdapter::resolveExecutable() const
 {
-    if (!m_override.isEmpty())
-        return QFileInfo::exists(m_override) ? QFileInfo(m_override).absoluteFilePath() : QString();
+    // 用户用菜单「UUU 路径」指定的路径优先；指定的路径失效时回落到随程序打包的 uuu.exe。
+    if (!m_override.isEmpty() && QFileInfo::exists(m_override))
+        return QFileInfo(m_override).absoluteFilePath();
 
+    // 程序自己去找：exe 同目录的 uuu.exe（随程序打包）。
     const QString name = toolFileName();
     const QString local = QDir(QCoreApplication::applicationDirPath()).filePath(name);
     if (QFileInfo::exists(local))

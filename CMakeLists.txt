@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 
 add_executable(uuu-flash-console
     src/main.cpp
@@ -40,7 +40,7 @@ add_executable(uuu-flash-console
 )
 
 target_include_directories(uuu-flash-console PRIVATE src)
-target_link_libraries(uuu-flash-console PRIVATE Qt6::Network Qt6::Widgets)
+target_link_libraries(uuu-flash-console PRIVATE Qt6::Widgets)
 
 # 配置文件放在 exe 同目录，与 RKDevTool 一致。
 add_custom_command(TARGET uuu-flash-console POST_BUILD
@@ -52,6 +52,45 @@ add_custom_command(TARGET uuu-flash-console POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/imx8mplus-config.cfg"
         "$<TARGET_FILE_DIR:uuu-flash-console>"
 )
+
+# uuu.exe 随程序打包：程序启动时会在自己所在目录找 uuu.exe，所以发布包必须把它放在 exe 同目录。
+# 优先用 -DUUU_EXE=<路径> 指定；否则依次查 third_party/uuu/uuu.exe 和 UUU_PATH 环境变量。找不到只警告，不影响编译。
+set(UUU_EXE "" CACHE FILEPATH "随程序打包的 uuu.exe 路径（留空则自动查找）")
+if(NOT UUU_EXE)
+    foreach(candidate IN ITEMS
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/uuu/uuu.exe"
+            "$ENV{UUU_PATH}")
+        if(candidate AND EXISTS "${candidate}")
+            set(UUU_EXE "${candidate}")
+            break()
+        endif()
+    endforeach()
+endif()
+
+if(UUU_EXE AND EXISTS "${UUU_EXE}")
+    add_custom_command(TARGET uuu-flash-console POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${UUU_EXE}"
+            "$<TARGET_FILE_DIR:uuu-flash-console>"
+    )
+else()
+    message(WARNING
+        "未找到 uuu.exe：请放到 third_party/uuu/uuu.exe，或用 -DUUU_EXE=<路径> 指定；"
+        "发布包需把 uuu.exe 与 uuu-flash-console.exe 放在同一目录。")
+endif()
+
+# 打包：cmake --install 把 exe、配置与 uuu.exe 装到同一目录。
+install(TARGETS uuu-flash-console RUNTIME DESTINATION .)
+install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
+    "${CMAKE_CURRENT_SOURCE_DIR}/imx95-config.cfg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/imx91-config.cfg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/imx93-config.cfg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/imx8mplus-config.cfg"
+    DESTINATION .)
+if(UUU_EXE AND EXISTS "${UUU_EXE}")
+    install(FILES "${UUU_EXE}" DESTINATION .)
+endif()
 
 if(MSVC)
     target_compile_options(uuu-flash-console PRIVATE /utf-8)

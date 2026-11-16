@@ -6,7 +6,6 @@
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
@@ -20,11 +19,6 @@
 #include <QInputDialog>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QNetworkReply>
-#include <QNetworkRequest>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QJsonArray>
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -153,7 +147,6 @@ void MainWindow::buildUi()
     menu->addAction(QStringLiteral("任务记录"), this, &MainWindow::openHistory);
     menu->addAction(QStringLiteral("数据保存位置…"), this, &MainWindow::chooseDataDir);
     menu->addAction(QStringLiteral("UUU 路径"), this, &MainWindow::chooseUuu);
-    menu->addAction(QStringLiteral("下载 UUU"), this, &MainWindow::downloadUuu);
     menu->addAction(QStringLiteral("进入串行下载"), this, &MainWindow::goMaskrom);
     menu->addAction(QStringLiteral("打开镜像下载页"), this, &MainWindow::openDownloadPage);
     menu->addAction(QStringLiteral("打开入门指南"), this, &MainWindow::openGettingStarted);
@@ -1118,117 +1111,6 @@ void MainWindow::chooseUuu()
     m_tasks.setExecutable(path);
     m_holdResult = false;
     m_tasks.detect();
-}
-
-void MainWindow::downloadUuu()
-{
-    if (m_downloadReply) {
-        QMessageBox::information(this, QStringLiteral("下载 UUU"), QStringLiteral("UUU 正在下载。"));
-        return;
-    }
-
-    const QString defaultPath = QDir::homePath() + QStringLiteral("/uuu.exe");
-    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("保存 UUU"),
-                                                      defaultPath,
-                                                      QStringLiteral("uuu (uuu.exe)"));
-    if (path.isEmpty())
-        return;
-
-    m_downloadPath = path;
-    m_banner->setText(QStringLiteral("正在获取 UUU 最新版本..."));
-    m_hint->setText(QStringLiteral("正在连接 NXP 官方发布页"));
-    QNetworkRequest request(QUrl(QStringLiteral(
-        "https://api.github.com/repos/nxp-imx/mfgtools/releases/latest")));
-    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("nxp-uuu-flash-console"));
-    QNetworkReply* reply = m_network.get(request);
-    m_downloadReply = reply;
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        m_downloadReply = nullptr;
-        reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            m_downloadPath.clear();
-            m_banner->setText(QStringLiteral("获取 UUU 失败"));
-            m_hint->setText(reply->errorString());
-            return;
-        }
-
-        const QJsonDocument document = QJsonDocument::fromJson(reply->readAll());
-        if (!document.isObject()) {
-            m_downloadPath.clear();
-            m_banner->setText(QStringLiteral("获取 UUU 失败"));
-            m_hint->setText(QStringLiteral("官方发布页返回了无效响应"));
-            return;
-        }
-        const QJsonArray assets = document.object().value(QStringLiteral("assets")).toArray();
-        const QString assetName =
-#if defined(Q_OS_WIN)
-            QStringLiteral("uuu.exe");
-#else
-            QStringLiteral("uuu");
-#endif
-        QJsonObject asset;
-        for (const QJsonValue& value : assets) {
-            const QJsonObject candidate = value.toObject();
-            if (candidate.value(QStringLiteral("name")).toString() == assetName) {
-                asset = candidate;
-                break;
-            }
-        }
-
-        const QString url = asset.value(QStringLiteral("browser_download_url")).toString();
-        const QString digest = asset.value(QStringLiteral("digest")).toString();
-        if (url.isEmpty() || !digest.startsWith(QStringLiteral("sha256:"))) {
-            m_downloadPath.clear();
-            m_banner->setText(QStringLiteral("下载 UUU 失败"));
-            m_hint->setText(QStringLiteral("官方发布未提供可校验的 SHA-256"));
-            return;
-        }
-
-        m_banner->setText(QStringLiteral("正在下载 UUU..."));
-        m_hint->setText(QStringLiteral("来源：NXP 官方发布页"));
-        m_downloadReply = m_network.get(QNetworkRequest(QUrl(url)));
-        connect(m_downloadReply, &QNetworkReply::downloadProgress, this,
-                [this](qint64 received, qint64 total) {
-            if (total > 0)
-                m_banner->setText(QStringLiteral("正在下载 UUU：%1%").arg(received * 100 / total));
-        });
-        connect(m_downloadReply, &QNetworkReply::finished, this, [this, digest] {
-            QNetworkReply* download = m_downloadReply;
-            m_downloadReply = nullptr;
-            download->deleteLater();
-            const QByteArray data = download->readAll();
-            const QByteArray actual = QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
-            const QByteArray expected = digest.mid(qstrlen("sha256:")).toLatin1().toLower();
-            if (download->error() != QNetworkReply::NoError) {
-                m_banner->setText(QStringLiteral("下载 UUU 失败"));
-                m_hint->setText(download->errorString());
-                m_downloadPath.clear();
-                return;
-            }
-            if (actual != expected) {
-                m_banner->setText(QStringLiteral("下载 UUU 失败"));
-                m_hint->setText(QStringLiteral("SHA-256 校验失败，文件未保存"));
-                m_downloadPath.clear();
-                return;
-            }
-
-            QSaveFile file(m_downloadPath);
-            if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
-                m_banner->setText(QStringLiteral("保存 UUU 失败"));
-                m_hint->setText(QStringLiteral("无法写入选择的文件"));
-                m_downloadPath.clear();
-                return;
-            }
-#if defined(Q_OS_UNIX)
-            QFile::setPermissions(m_downloadPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                | QFileDevice::ExeOwner);
-#endif
-            m_tasks.setExecutable(m_downloadPath);
-            m_downloadPath.clear();
-            m_banner->setText(QStringLiteral("UUU 下载完成，正在检测设备..."));
-            m_tasks.detect();
-        });
-    });
 }
 
 void MainWindow::exportLog()

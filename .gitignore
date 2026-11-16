@@ -11,3 +11,6 @@
 
 # 本机 agent 配置
 .claude/settings.local.json
+
+# 随程序打包的 uuu.exe（本机放入 third_party/uuu/，不入库）
+/third_party/uuu/
