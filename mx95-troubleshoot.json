@@ -1,0 +1,87 @@
+{
+  "chip": "MX95",
+  "board": "FRDM-IMX95-PRO",
+  "uuuVersion": "1.5.243",
+  "schemaVersion": 1,
+  "errors": {
+    "NoDevice": {
+      "symptom": "未检测到设备：lsusb 表为空，或 Windows 出现『Unknown USB Device (Device Descriptor Request Failed)』",
+      "causes": [
+        "板子未处于 SDP 下载模式（拨码开关位置不对）",
+        "USB 线只传电不传数据（充电线）",
+        "USB 口/hub 故障或供电不足",
+        "板子未完全断电重启（SDP 模式在上电瞬间锁存，热插拔 USB 不生效）"
+      ],
+      "checks": [
+        {
+          "id": "rescan",
+          "type": "auto",
+          "action": "lsusb",
+          "prompt": "正在重新扫描设备…"
+        },
+        {
+          "id": "power_supply",
+          "type": "manual",
+          "prompt": "J11 是否接了 USB-PD 充电器（需支持 20V/5A）？电源开关 SW1 是否已打开？",
+          "image": "img/mx95/board-top-annotated.png",
+          "fix": "J11 接 20V/5A 的 PD 充电器（普通 USB 口给不到 20V），再拨开 SW1 上电，等待 5 秒"
+        },
+        {
+          "id": "boot_switch",
+          "type": "manual",
+          "prompt": "拨码 SW4 是否为下载模式？",
+          "image": "img/mx95/sw4-download-mode.png",
+          "fix": "按图示拨码：第4档左(ON)、第3档右(OFF)、第2档右(OFF)、第1档任意。改完必须完全断电重新上电才生效"
+        },
+        {
+          "id": "cable",
+          "type": "manual",
+          "prompt": "J7（USB-C 数据口）是否用了可传输数据的线？",
+          "fix": "换一根数据线接 J7 连 PC（充电线无 D+/D-，表现与故障相同）"
+        },
+        {
+          "id": "usb_port",
+          "type": "manual",
+          "prompt": "PC 侧是否已更换 USB 口？",
+          "fix": "换主板直出的 USB 口，避开 hub/前置面板口"
+        },
+        {
+          "id": "power_cycle",
+          "type": "manual",
+          "prompt": "是否已完全断电重启板子？",
+          "image": "img/mx95/board-bottom-annotated.png",
+          "fix": "同时断开 J11 供电和 J7 数据线，等待 30 秒再重新上电（SDP 模式在上电瞬间锁存）"
+        },
+        {
+          "id": "rescan_after",
+          "type": "auto",
+          "action": "lsusb",
+          "prompt": "修正后自动重扫验证…"
+        }
+      ],
+      "escalate": "以上检查全部完成后仍未检测到：生成排障报告（含各检查项结果与时间戳），提交工程师"
+    },
+    "WrongDevice": {
+      "symptom": "检测到设备但不是 MX95 SDPS（芯片或协议不符）",
+      "causes": [
+        "板子已进入 Fastboot 阶段（协议显示 FB）——属正常中间状态，稍后重新检测",
+        "拨码在非下载模式（如 eMMC 启动），板子未出现在 USB"
+      ],
+      "checks": [
+        {
+          "id": "check_protocol",
+          "type": "auto",
+          "action": "parse_lsusb",
+          "prompt": "正在读取设备芯片与协议…"
+        },
+        {
+          "id": "retry_later",
+          "type": "manual",
+          "prompt": "若协议为 FB：烧录已完成一半，请确认是否误操作；重新进 SDP 后再检测",
+          "fix": "断电重启 + 核对 SW4 为下载模式（从下到上：第2、3档右OFF，第4档左ON，第1档任意）"
+        }
+      ],
+      "escalate": "协议持续异常：生成排障报告，提交工程师"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+# 构建产物（CMake / Ninja / Qt 部署）
+/build/
+
+# 运行日志与任务记录（运行时生成，含本机路径）
+/logs/
+*.log
+
+# IDE / 编辑器
+*.user
+*.user.*
+
+# 本机 agent 配置
+.claude/settings.local.json
