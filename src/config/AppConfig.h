@@ -24,8 +24,6 @@ struct ChipConfig {
     QString linuxFilter;
     QString defaultBoardId;
     QVector<BoardProfile> boards;
-    QString downloadPage;
-    QString guidePage;
     bool valid = false;
 
     // 去重后的内置脚本名（取 [script] 的值，保持稳定顺序），供界面「脚本」下拉使用。

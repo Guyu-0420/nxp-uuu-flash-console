@@ -44,18 +44,6 @@ QVector<BoardProfile> defaultBoards()
     return boards;
 }
 
-QString defaultDownloadPage()
-{
-    return QStringLiteral(
-        "https://www.nxp.com/webapp/Download?colCode=LF_v6.18.37-2.1.0_MX95&appType=license");
-}
-
-QString defaultGuidePage()
-{
-    return QStringLiteral("https://www.nxp.com/document/guide/"
-                          "getting-started-with-the-frdm-imx95-pro-evaluation-board:GS-FRDM-IMX95-PRO");
-}
-
 // 介质固定顺序，界面下拉与 cfg 都按这个顺序显示。
 QStringList canonicalMedia()
 {
@@ -225,8 +213,6 @@ void AppConfig::writeDefaultChip()
     settings.setValue(QStringLiteral("media/default"), QStringLiteral("sd"));
     settings.setValue(QStringLiteral("image/bootloader"), QStringLiteral("*.bin imx-boot*"));
     settings.setValue(QStringLiteral("image/linux"), QStringLiteral("*.wic *.wic.zst"));
-    settings.setValue(QStringLiteral("download/page"), defaultDownloadPage());
-    settings.setValue(QStringLiteral("download/guide"), defaultGuidePage());
     const QVector<BoardProfile> boards = defaultBoards();
     settings.setValue(QStringLiteral("board/default"), QStringLiteral("frdm-imx95-pro"));
     settings.setValue(QStringLiteral("board/count"), boards.size());
@@ -278,8 +264,6 @@ void AppConfig::loadChips()
         chip.script = chip.scripts.value(chip.mediaDefault);
         chip.bootloaderFilter = settings.value(QStringLiteral("image/bootloader")).toString();
         chip.linuxFilter = settings.value(QStringLiteral("image/linux")).toString();
-        chip.downloadPage = settings.value(QStringLiteral("download/page")).toString();
-        chip.guidePage = settings.value(QStringLiteral("download/guide")).toString();
         chip.defaultBoardId = settings.value(QStringLiteral("board/default")).toString();
         const int boardCount = settings.value(QStringLiteral("board/count"), 0).toInt();
         for (int i = 0; i < boardCount; ++i) {
@@ -322,8 +306,6 @@ ChipConfig AppConfig::defaultChipConfig() const
     fallback.linuxFilter = QStringLiteral("*.wic *.wic.zst");
     fallback.boards = defaultBoards();
     fallback.defaultBoardId = QStringLiteral("frdm-imx95-pro");
-    fallback.downloadPage = defaultDownloadPage();
-    fallback.guidePage = defaultGuidePage();
     fallback.valid = true;
     return fallback;
 }

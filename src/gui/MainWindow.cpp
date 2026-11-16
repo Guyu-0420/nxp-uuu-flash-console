@@ -148,8 +148,6 @@ void MainWindow::buildUi()
     menu->addAction(QStringLiteral("数据保存位置…"), this, &MainWindow::chooseDataDir);
     menu->addAction(QStringLiteral("UUU 路径"), this, &MainWindow::chooseUuu);
     menu->addAction(QStringLiteral("进入串行下载"), this, &MainWindow::goMaskrom);
-    menu->addAction(QStringLiteral("打开镜像下载页"), this, &MainWindow::openDownloadPage);
-    menu->addAction(QStringLiteral("打开入门指南"), this, &MainWindow::openGettingStarted);
     m_advAction = menu->addAction(QStringLiteral("显示高级页"));
     m_advAction->setCheckable(true);
     m_advAction->setChecked(m_tasks.config().advancedTab());
@@ -286,12 +284,8 @@ void MainWindow::buildUi()
     m_bootEdit = new QLineEdit;
     m_bootBrowse = new QPushButton(QStringLiteral("使用本地文件…"));
     m_bootBrowse->setToolTip(QStringLiteral("选择电脑上已下载好的文件；默认打开『下载』文件夹，选官方 zip 可自动提取"));
-    auto bootDownload = new QPushButton(QStringLiteral("去官网下载…"));
-    bootDownload->setToolTip(QStringLiteral("打开 NXP 官网下载页；下载完成后回到这里点「使用本地文件…」"));
     bootRow->addWidget(m_bootEdit, 1);
     bootRow->addWidget(m_bootBrowse);
-    bootRow->addWidget(bootDownload);
-    connect(bootDownload, &QPushButton::clicked, this, &MainWindow::openDownloadPage);
     m_bootMissing = new QLabel;
     m_bootMissing->setStyleSheet(QStringLiteral("color:#b42318;font-weight:400;"));
     auto bootWrap = new QVBoxLayout;
@@ -304,12 +298,8 @@ void MainWindow::buildUi()
     m_linuxEdit = new QLineEdit;
     m_linuxBrowse = new QPushButton(QStringLiteral("使用本地文件…"));
     m_linuxBrowse->setToolTip(QStringLiteral("选择电脑上已下载好的文件；默认打开『下载』文件夹，选官方 zip 可自动提取"));
-    auto linuxDownload = new QPushButton(QStringLiteral("去官网下载…"));
-    linuxDownload->setToolTip(QStringLiteral("打开 NXP 官网下载页；下载完成后回到这里点「使用本地文件…」"));
     linuxRow->addWidget(m_linuxEdit, 1);
     linuxRow->addWidget(m_linuxBrowse);
-    linuxRow->addWidget(linuxDownload);
-    connect(linuxDownload, &QPushButton::clicked, this, &MainWindow::openDownloadPage);
     m_linuxMissing = new QLabel;
     m_linuxMissing->setStyleSheet(QStringLiteral("color:#b42318;font-weight:400;"));
     auto linuxWrap = new QVBoxLayout;
@@ -838,7 +828,7 @@ void MainWindow::pickLocalFile(bool bootloader)
 
     const QString filter = bootloader
         ? QStringLiteral("Bootloader 或官方镜像包 (*.bin* *.zip);;Bootloader (*.bin*);;官方镜像包 (*.zip);;所有文件 (*)")
-        : QStringLiteral("Linux 镜像或官方镜像包 (*.wic *.wic.zst *.zip);;Linux 镜像 (*.wic *.wic.zst);;官方镜像包 (*.zip);;所有文件 (*)");
+        : QStringLiteral("Linux 镜像或镜像包 (*.wic *.img *.wic.zst *.zip);;Linux 镜像 (*.wic *.img *.wic.zst);;镜像包 (*.zip);;所有文件 (*)");
     const QString title = bootloader ? QStringLiteral("使用本地文件 - 选择 Bootloader")
                                    : QStringLiteral("使用本地文件 - 选择 Linux 镜像");
     const QString path = pickImageFileDialog(title, dir, filter, preselect);
@@ -860,7 +850,9 @@ void MainWindow::applyLocalFile(const QString& path)
         return;
     }
 
-    if (path.endsWith(QLatin1String(".wic"), Qt::CaseInsensitive)) {
+    // 按扩展名自动分流：整盘镜像填「Linux 镜像」，其余当 Bootloader。
+    if (path.endsWith(QLatin1String(".wic"), Qt::CaseInsensitive)
+        || path.endsWith(QLatin1String(".img"), Qt::CaseInsensitive)) {
         m_linuxEdit->setText(path);
         m_log->appendPlainText(QStringLiteral("已填入 Linux 镜像：%1").arg(path));
         updateUi();
@@ -1251,27 +1243,6 @@ void MainWindow::goMaskrom()
             "· 出现 CH9114 的四路 COM（USB-Enhanced-SERIAL-A/B/C/D）＝插了调试串口，换下载口。\n"
             "· 出现 Unknown USB Device（Descriptor Request Failed）＝换 USB 2.0 口、换数据线后重试。\n"
             "· 完全没有新设备＝口或线不对。"));
-}
-
-void MainWindow::openDownloadPage()
-{
-    const ChipConfig chip = activeChipConfig();
-    const QString page = chip.downloadPage.isEmpty()
-        ? QStringLiteral("https://www.nxp.com/design/design-center/software/embedded-software/i-mx-software/"
-                         "embedded-linux-for-i-mx-applications-processors:IMXLINUX")
-        : chip.downloadPage;
-    QDesktopServices::openUrl(QUrl(page));
-    m_log->appendPlainText(QStringLiteral("已打开 NXP 官网下载页。下载完成后回到这里点「使用本地文件…」，文件一般在『下载』文件夹。"));
-}
-
-void MainWindow::openGettingStarted()
-{
-    const ChipConfig chip = activeChipConfig();
-    const QString page = chip.guidePage.isEmpty()
-        ? QStringLiteral("https://www.nxp.com/design/design-center/development-boards-and-designs/FRDM-IMX95-PRO")
-        : chip.guidePage;
-    QDesktopServices::openUrl(QUrl(page));
-    m_log->appendPlainText(QStringLiteral("已打开 NXP 官网下载页。下载完成后回到这里点「使用本地文件…」，文件一般在『下载』文件夹。"));
 }
 
 // 填充「脚本」下拉：内置脚本 + 「自定义脚本文件…」，保留当前选择。

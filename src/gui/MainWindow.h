@@ -52,8 +52,6 @@ private:
     void openHistory();
     void chooseDataDir();
     void goMaskrom();
-    void openDownloadPage();
-    void openGettingStarted();
     void chooseZip();
     void importConfig();
     void exportConfig();
