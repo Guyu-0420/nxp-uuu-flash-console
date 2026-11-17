@@ -181,9 +181,10 @@ void MainWindow::buildUi()
     root->setSpacing(8);
     setCentralWidget(central);
     setStyleSheet(QStringLiteral(
-        "QMainWindow, QWidget, QMenuBar { background:#f3f4f6; color:#1f2933; font-size:13px; }"
-        "QGroupBox { background:#ffffff; border:1px solid #e4e7ec; border-radius:10px; margin-top:10px; padding:8px 12px 10px 12px; font-weight:600; }"
-        "QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left; left:12px; padding:0 6px; background:#f3f4f6; }"
+        "QMainWindow, QMenuBar { background:#f3f4f6; color:#1f2933; font-size:13px; }"
+        "QWidget { color:#1f2933; font-size:13px; }"
+        "QGroupBox { background:#ffffff; border:1px solid #e4e7ec; border-radius:10px; margin-top:18px; padding:8px 12px 10px 12px; font-weight:600; }"
+        "QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left; left:12px; padding:0; background:transparent; color:#1f2933; }"
         "QLineEdit { background:#ffffff; border:1px solid #cfd6e0; border-radius:6px; padding:5px 8px; font-weight:400; }"
         "QLineEdit:focus { border:1px solid #0f6b4c; }"
         "QPlainTextEdit { background:#ffffff; border:1px solid #e4e7ec; border-radius:8px; padding:8px; font-family:Consolas, monospace; font-weight:400; }"
