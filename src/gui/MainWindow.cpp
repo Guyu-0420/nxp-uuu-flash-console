@@ -247,7 +247,7 @@ void MainWindow::buildUi()
     m_protocol = new QLabel;
     m_usb = new QLabel;
     deviceRow->addStretch(1);
-    m_detectBtn = new QPushButton(QStringLiteral("检测"));
+    m_detectBtn = new QPushButton(QStringLiteral("检测设备"));
     deviceRow->addWidget(m_detectBtn);
     deviceLayout->addLayout(deviceRow);
     m_hint = new QLabel;
@@ -379,9 +379,10 @@ void MainWindow::buildUi()
     m_extractTimer->start();
     // 自动轮询设备：板子上电 / 拨码变化后界面自动更新，不需要手动点『检测设备』。
     m_autoDetectTimer = new QTimer(this);
-    m_autoDetectTimer->setInterval(3000);
+    m_autoDetectTimer->setInterval(5000);
     connect(m_autoDetectTimer, &QTimer::timeout, this, [this] {
-        if (m_tasks.isFlashing() || m_tasks.isDetecting() || m_tasks.isUtilityRunning())
+        // 烧录时不检测（读回 / 重启期间 uuu 在跑，TaskManager::detect 自己会挡）。
+        if (m_tasks.isFlashing() || m_tasks.isDetecting())
             return;
         m_tasks.detect(true);
     });
@@ -628,7 +629,7 @@ void MainWindow::showGuide(int index)
          "2. 在「烧录」选择板型与介质。介质与拨码一致。\n"
          "3. 「选择镜像包…」指定 BSP 压缩包。\n"
          "4. 执行「开始整卡烧录」。烧录中可「取消」。\n"
-         "5. 设备每 3 秒自动检测，也可执行「检测」。\n"
+         "5. 设备每 5 秒自动检测，也可执行「检测设备」。\n"
          "6. 完成后断电，拨码切回目标介质并上电。串口进入系统后勾选确认。",
          0, "打开烧录"},
         {"启动镜像",
@@ -1598,7 +1599,7 @@ void MainWindow::goMaskrom()
             "   参考：串行下载 x001，SD 卡启动 x011，eMMC x010（拨码位置以板子手册为准）。\n"
             "3. USB 线插到下载口（不是调试串口，也不是 PD 供电口）。\n"
             "4. 上电或按复位（拨码要断电重上电才生效）。\n"
-            "5. 回到主界面执行「检测」。\n\n"
+            "5. 回到主界面执行「检测设备」。\n\n"
             "检测不到时，打开设备管理器确认插的是哪个口：\n"
             "· 出现 CH9114 的四路 COM（USB-Enhanced-SERIAL-A/B/C/D）＝插了调试串口，换下载口。\n"
             "· 出现 Unknown USB Device（Descriptor Request Failed）＝换 USB 2.0 口、换数据线后重试。\n"
@@ -2304,7 +2305,7 @@ void MainWindow::updateUi()
                         .arg(device.protocol.isEmpty() ? QStringLiteral("（空）") : device.protocol,
                              device.chip.isEmpty() ? QStringLiteral("未识别") : device.chip);
         if (device.protocol.compare(QStringLiteral("FB"), Qt::CaseInsensitive) == 0)
-            rows << QStringLiteral("修复意见：断电后保持拨码并重新上电，回到串行下载后执行「检测」。");
+            rows << QStringLiteral("修复意见：断电后保持拨码并重新上电，回到串行下载后执行「检测设备」。");
         hint = rows.join(QLatin1Char('\n'));
         bannerBg = QStringLiteral("#fef3f2");
         bannerFg = QStringLiteral("#b42318");
