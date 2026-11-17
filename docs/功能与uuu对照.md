@@ -22,26 +22,40 @@
 
 工作目录：有系统镜像时用镜像所在目录，否则用启动文件所在目录。
 
-## 2. 脚本名从哪来
+## 2. 烧录用哪个脚本
 
-`TaskManager::startJob`。后者覆盖前者：
+按下面优先级取，**下面的覆盖上面的**；高级页两个入口默认都不动，正常烧录走第 1 项：
 
-1. 芯片配置 `config/<chip>-config.cfg` 的 `[script]`，键是介质
-2. 高级页下拉选中的内置脚本名
-3. 高级页「自定义脚本文件…」的 `.lst` 路径
+1. **配置文件默认值**：芯片配置 `config/<chip>-config.cfg` 的 `[script]` 段，键是介质（如 `sd = sd_all`）。cfg 里没写当前介质时，用代码里的默认表（见下）。
+2. **高级页「脚本」下拉**：选了某个内置脚本，就用它。
+3. **高级页「自定义脚本文件…」**：选了 `.lst` 文件，就用该文件路径，优先级最高。
 
-`[script]` 缺省由 `defaultScriptForMedia`（`src/config/AppConfig.cpp`）填：
+第 1、2 项传给 uuu 的是**脚本名**（`uuu -b sd_all`）；第 3 项传的是**文件路径**（`uuu -b D:/xxx.lst`）。
 
-| 介质 | 脚本 | 传给 `-b` 的文件 |
-| --- | --- | --- |
-| sd | sd_all | 启动文件、系统镜像 |
-| emmc | emmc_all | 启动文件、系统镜像 |
-| nvme | nvme_all | 启动文件、系统镜像 |
-| nand | nand | 只有启动文件 |
-| qspi | qspi | 只有启动文件 |
-| spi_nand | spi_nand | 只有启动文件 |
+代码位置：`TaskManager::startJob`（`src/task/TaskManager.cpp`）。
 
-介质是否要系统镜像：`mediaNeedsImage`（`src/task/TaskRecord.h`）。不要镜像时 `linuxImagePath` 清空，命令行不追加该参数。
+cfg 里没配 `[script]` 时用的默认脚本（`defaultScriptForMedia`，`src/config/AppConfig.cpp`）：
+
+| 介质 | 默认脚本 |
+| --- | --- |
+| sd | sd_all |
+| emmc | emmc_all |
+| nvme | nvme_all |
+| nand | nand |
+| qspi | qspi |
+| spi_nand | spi_nand |
+
+### 2.1 要不要带系统镜像
+
+块设备（SD / eMMC / NVMe）烧整卡 wic，命令行带两个文件：Bootloader + 系统镜像。
+NAND / QSPI NOR / SPI NAND 只烧 Bootloader，命令行只带一个文件。
+
+| 介质 | 传给 `-b` 的文件 |
+| --- | --- |
+| sd / emmc / nvme | Bootloader + 系统镜像 |
+| nand / qspi / spi_nand | 只有 Bootloader |
+
+判定函数 `mediaNeedsImage`（`src/task/TaskRecord.h`）：返回 false 时把 `linuxImagePath` 清空，命令行不追加镜像参数。
 
 ## 3. 功能对照
 
