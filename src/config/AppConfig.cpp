@@ -113,6 +113,19 @@ QString AppConfig::configDir() const
     return m_dir;
 }
 
+// 每芯片 cfg 的目录：优先程序目录下的 config/（与仓库布局一致），
+// 找不到时兼容旧布局（cfg 直接放在程序目录）。
+QString AppConfig::chipConfigDir() const
+{
+    const QDir base(m_dir);
+    if (base.exists(QStringLiteral("config")))
+        return base.filePath(QStringLiteral("config"));
+    const bool hasFlat = !base.entryList({QStringLiteral("*-config.cfg")}, QDir::Files).isEmpty();
+    if (hasFlat)
+        return m_dir;
+    return base.filePath(QStringLiteral("config"));
+}
+
 QString AppConfig::uuuPath() const { return m_uuuPath; }
 QString AppConfig::lastDir() const { return m_lastDir; }
 QString AppConfig::bootloaderPath() const { return m_bootloaderPath; }
@@ -249,7 +262,9 @@ void AppConfig::saveGlobal()
 
 void AppConfig::writeDefaultChip()
 {
-    const QString path = QDir(m_dir).filePath(QString::fromLatin1(kDefaultChipFile));
+    const QString dir = chipConfigDir();
+    QDir().mkpath(dir);
+    const QString path = QDir(dir).filePath(QString::fromLatin1(kDefaultChipFile));
     if (QFileInfo::exists(path))
         return;
     QSettings settings(path, QSettings::IniFormat);
@@ -280,7 +295,7 @@ void AppConfig::loadChips()
     m_chipConfigValid = false;
     m_configError.clear();
 
-    QDir dir(m_dir);
+    QDir dir(chipConfigDir());
     if (dir.entryList({QStringLiteral("*-config.cfg")}, QDir::Files).isEmpty())
         writeDefaultChip();
 

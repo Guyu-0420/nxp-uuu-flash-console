@@ -26,7 +26,7 @@
 
 `TaskManager::startJob`。后者覆盖前者：
 
-1. 芯片配置 `<chip>-config.cfg` 的 `[script]`，键是介质
+1. 芯片配置 `config/<chip>-config.cfg` 的 `[script]`，键是介质
 2. 高级页下拉选中的内置脚本名
 3. 高级页「自定义脚本文件…」的 `.lst` 路径
 
@@ -53,7 +53,7 @@
 uuu -lsusb
 ```
 
-代码：`TaskManager::detect` → `UUUAdapter::listDevices`。输出列 `Path Chip Pro Vid Pid`，解析在 `src/uuu/OutputParser.cpp`。可烧录条件：协议为 `SDPS` 或 `SDP`，且芯片能匹配某个 `*-config.cfg`。`FB` 表示停在 Fastboot，不能开始烧录。
+代码：`TaskManager::detect` → `UUUAdapter::listDevices`。输出列 `Path Chip Pro Vid Pid`，解析在 `src/uuu/OutputParser.cpp`。可烧录条件：协议为 `SDPS` 或 `SDP`，且芯片能匹配某个 `config/*-config.cfg`。`FB` 表示停在 Fastboot，不能开始烧录。
 
 ### 3.2 整卡烧录 / 只烧启动文件
 
@@ -147,7 +147,7 @@ uuu -t <秒> -b fat_write <本地文件> mmc <设备:分区> <目标文件名>
 
 ### 3.8 启动介质与芯片
 
-不单独调用 uuu。介质决定第 2 节的脚本名，以及是否追加系统镜像。芯片决定读哪个 `*-config.cfg`（`AppConfig::chipConfig`）。匹配规则：全名相等，或去掉数字边界后的后缀相等。`MX95` 可以匹配 `IMX95`，不能匹配 `MX952`。
+不单独调用 uuu。介质决定第 2 节的脚本名，以及是否追加系统镜像。芯片决定读哪个 `config/*-config.cfg`（`AppConfig::chipConfig`）。匹配规则：全名相等，或去掉数字边界后的后缀相等。`MX95` 可以匹配 `IMX95`，不能匹配 `MX952`。
 
 ### 3.9 并行烧录
 

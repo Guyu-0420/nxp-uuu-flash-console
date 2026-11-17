@@ -97,6 +97,7 @@ private:
     void saveGlobal();
     void loadChips();
     void writeDefaultChip();
+    QString chipConfigDir() const;
 
     QString m_dir;
     QString m_uuuPath;

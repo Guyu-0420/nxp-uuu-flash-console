@@ -15,7 +15,7 @@
 | 解包/打包 | `bin\AFPTool.exe`、`bin\RKImageMaker.exe` | 无（程序内自己解析 zip） | 我们不用外部工具 |
 | 设备切换 | `bin\adb.exe` + AdbWinApi/AdbWinUsbApi | 无（拨码物理切换） | NXP 板子不需要 adb 切模式 |
 | 工具配置 | `config.ini` | `config.ini` | 都有，内容不同（见第 2 节） |
-| 下载配置 | `config.cfg`（分区表） | `imx95-config.cfg`（芯片/板型/脚本） | 他们按分区；我们按芯片/板型（见第 3 节） |
+| 下载配置 | `config.cfg`（分区表） | `config/imx95-config.cfg`（芯片/板型/脚本） | 他们按分区；我们按芯片/板型（见第 3 节） |
 | 配置导入导出 | 右键菜单「导入配置 / 导出配置」（ConfigFile） | 「导入配置…」「导出配置…」按钮（板型 + 两个文件路径，JSON） | 对应 |
 | 语言 | `Language\Chinese.ini` + `English.ini` | 无（中文硬编码） | 他们支持中英切换 + 字体设置 |
 | 日志 | `Log\Log2026-11-11.txt`（按天） | `logs\<任务id>.log`（按任务）+ `tasks.json` | 他们一天一个文件；我们一任务一个文件 |
@@ -33,7 +33,7 @@
 | `SUPPORTLOWUSB=true` | 支持全速 USB 设备（默认只支持高速） | 无 | 不需要 |
 | `FORCE_DATA_BAND`（0–6，6=1M/5=512K/0=16K） | 烧写时单次传输带宽 | 无 | 不需要 |
 | `MSC_TIMEOUT=30`、`ROCKUSB_TIMEOUT=5` | 设备超时（秒） | `[Device] TimeoutSeconds=30` | 对应 ✓ |
-| `DEFAULT_IMAGE_CONFIG=config.cfg` | 启动时自动加载的配置文件 | 启动自动载入 `imx95-config.cfg` | 对应 ✓ |
+| `DEFAULT_IMAGE_CONFIG=config.cfg` | 启动时自动加载的配置文件 | 启动自动载入 `config/imx95-config.cfg` | 对应 ✓ |
 | `RESET_AFTER_DOWNLOAD=TRUE` | 下载镜像后自动重启设备 | `[Flash] ResetAfterFlash=true` + 手动「重启设备」按钮 | 对应 ✓ |
 | `FW_NOT_CHECK=TRUE` | 固件加载不做完整性校验 | `[Flash] VerifyAfterFlash=true`（反向） | 对应 ✓ |
 | `RB_CHECK_OFF`（FALSE 时做回读校验） | 固件升级回读校验 | 「读回校验（CRC）」按钮 | 对应 ✓ |
@@ -43,12 +43,12 @@
 | `CLOSE_CHECK_IDB=TRUE` | 不检查 IDBLOCK 是否被覆盖 | 无 | 不做 |
 | `AUTO=true` | 自动保存配置 | 自动保存 `tasks.json` | 对应 ✓ |
 
-## 3. 下载配置对比（config.cfg vs imx95-config.cfg）
+## 3. 下载配置对比（config.cfg vs config/imx95-config.cfg）
 
 官方 `config.cfg`：`parameter`（分区表）+ 每个分区一项（Loader/Uboot/trust/Misc/Resource/Kernel/Boot/Recovery/System/Backup），每项带地址、路径、存储。
 → 这是 RK 固件的「分区级」配置：Android 系统多分区，需要逐分区指定文件与地址。
 
-我们 `imx95-config.cfg`：
+我们 `config/imx95-config.cfg`：
 - `[chip]` name=MX95 / protocol=SDPS
 - `[script]` sd=sd_all
 - `[image]` bootloader=`*.bin imx-boot*` / linux=`*.wic *.wic.zst`
@@ -116,7 +116,7 @@
 ## 8. 我们做得更好的
 
 1. **修复意见**：他们只报错（如「没有发现设备,停止执行!」），我们每条错误给「修复意见」+ 基于实测状态（界面已实测显示）。
-2. **板型/官网链接内置**：他们配置里只有分区文件路径；我们把 4 个板型的 bootloader 文件名 + 官网下载页/快速上手页内置在 `imx95-config.cfg`。
+2. **板型/官网链接内置**：他们配置里只有分区文件路径；我们把 4 个板型的 bootloader 文件名 + 官网下载页/快速上手页内置在 `config/imx95-config.cfg`。
 3. **官方 zip 自动提取**：他们没有（要自己准备 parameter + 分区文件）；我们「从官方 zip 提取」按板型自动挑出两个文件。
 4. **数据保存位置可选**：他们日志固定 `Log/`；我们「数据保存位置…」可换目录 + 迁移旧记录。
 5. **手册**：他们一份 12 页 PDF；我们开发文档 + 使用手册 + uuu 功能说明三份，GUI 与手册对齐。

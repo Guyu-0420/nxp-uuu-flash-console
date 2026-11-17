@@ -8,14 +8,21 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets)
 
-file(GLOB UVS_CHIP_CFGS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*-config.cfg")
+file(GLOB UVS_CHIP_CFGS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/config/*-config.cfg")
 
 function(uvs_copy_configs target)
+    # 每芯片 cfg 复制到 exe 同目录的 config/ 子目录（与仓库布局一致）。
+    # config.ini 只在目标不存在时复制，避免每次构建把用户在界面里改过的设置覆盖回模板。
     add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:${target}>/config"
+        COMMAND ${CMAKE_COMMAND}
+            "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
+            "-DDST=$<TARGET_FILE_DIR:${target}>/config.ini"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_absent.cmake"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
             ${UVS_CHIP_CFGS}
-            "$<TARGET_FILE_DIR:${target}>"
+            "$<TARGET_FILE_DIR:${target}>/config"
         COMMAND_EXPAND_LISTS
     )
 endfunction()
@@ -86,7 +93,10 @@ endif()
 
 # 打包：cmake --install 把 exe、配置与 uuu.exe 装到同一目录。
 install(TARGETS uuu-flash-console RUNTIME DESTINATION .)
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config.ini" ${UVS_CHIP_CFGS} DESTINATION .)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config.ini" DESTINATION .)
+if(UVS_CHIP_CFGS)
+    install(FILES ${UVS_CHIP_CFGS} DESTINATION config)
+endif()
 if(UUU_EXE AND EXISTS "${UUU_EXE}")
     install(FILES "${UUU_EXE}" DESTINATION .)
 endif()

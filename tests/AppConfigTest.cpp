@@ -4,7 +4,7 @@
 #include "config/AppConfig.h"
 #include "task/TaskRecord.h"
 
-// 验证 exe 同目录的 <chip>-config.cfg 能被正确解析：
+// 验证程序目录 config/ 下的 <chip>-config.cfg 能被正确解析：
 // 1) 四款芯片各有一份配置；
 // 2) uuu 识别名（MX91/MX93/MX865/MX95）都能匹配到；
 // 3) b*.bootloader 允许留空（名字对不上时由「从官方 zip 提取」列候选）。
