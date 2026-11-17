@@ -291,6 +291,18 @@ void TaskManager::verifyCrc(const FlashRequest& request)
                       QFileInfo(image).absolutePath());
 }
 
+// 「查看脚本…」：把内置脚本正文打印到日志（uuu -bshow <名字>，不需要板子）。
+void TaskManager::showScript(const QString& name)
+{
+    if (name.isEmpty() || isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())
+        return;
+    m_utility = true;
+    m_utilityTitle = QStringLiteral("查看脚本");
+    emit activityChanged();
+    emit logLine(QString(), QStringLiteral("查看脚本内容：uuu -bshow %1").arg(name));
+    m_uuu.runUtility({QStringLiteral("-bshow"), name}, storageDir());
+}
+
 void TaskManager::resetDevice()
 {
     if (isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())

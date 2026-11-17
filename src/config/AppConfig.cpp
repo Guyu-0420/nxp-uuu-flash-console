@@ -38,24 +38,32 @@ bool chipNamesMatch(const QString& have, const QString& want)
 }
 
 // 一阶段支持的四块 i.MX 95 板，与官方镜像包里的 Bootloader 文件名一一对应。
+// 各板型支持的介质：FRDM-IMX95-PRO 有 SD/eMMC/QSPI NOR；EVK 另加 QSPI。
+// media 留空表示沿用芯片级 media（[script] 的键）。
 QVector<BoardProfile> defaultBoards()
 {
     QVector<BoardProfile> boards;
-    const auto add = [&boards](const QString& id, const QString& name, const QString& bootloader) {
+    const auto add = [&boards](const QString& id, const QString& name,
+                               const QString& bootloader, const QStringList& media) {
         BoardProfile board;
         board.id = id;
         board.name = name;
         board.bootloader = bootloader;
+        board.media = media;
         boards.push_back(board);
     };
     add(QStringLiteral("frdm-imx95-pro"), QStringLiteral("FRDM i.MX 95 PRO（19x19，LPDDR5）"),
-        QStringLiteral("imx-boot-imx95-19x19-lpddr5-frdm-pro-sd.bin-flash_a55"));
+        QStringLiteral("imx-boot-imx95-19x19-lpddr5-frdm-pro-sd.bin-flash_a55"),
+        {QStringLiteral("sd"), QStringLiteral("emmc"), QStringLiteral("qspi")});
     add(QStringLiteral("evk-imx95-19x19"), QStringLiteral("i.MX 95 EVK（19x19，LPDDR5）"),
-        QStringLiteral("imx-boot-imx95-19x19-lpddr5-evk-sd.bin-flash_a55"));
+        QStringLiteral("imx-boot-imx95-19x19-lpddr5-evk-sd.bin-flash_a55"),
+        {QStringLiteral("sd"), QStringLiteral("emmc"), QStringLiteral("qspi")});
     add(QStringLiteral("frdm-imx95-15x15"), QStringLiteral("FRDM i.MX 95（15x15，LPDDR4X）"),
-        QStringLiteral("imx-boot-imx95-15x15-lpddr4x-frdm-sd.bin-flash_a55"));
+        QStringLiteral("imx-boot-imx95-15x15-lpddr4x-frdm-sd.bin-flash_a55"),
+        {QStringLiteral("sd"), QStringLiteral("emmc"), QStringLiteral("qspi")});
     add(QStringLiteral("evk-imx95-15x15"), QStringLiteral("i.MX 95 EVK（15x15，LPDDR4X）"),
-        QStringLiteral("imx-boot-imx95-15x15-lpddr4x-evk-sd.bin-flash_a55"));
+        QStringLiteral("imx-boot-imx95-15x15-lpddr4x-evk-sd.bin-flash_a55"),
+        {QStringLiteral("sd"), QStringLiteral("emmc"), QStringLiteral("qspi")});
     return boards;
 }
 
@@ -275,6 +283,7 @@ void AppConfig::writeDefaultChip()
         settings.setValue(prefix + QStringLiteral("id"), boards.at(i).id);
         settings.setValue(prefix + QStringLiteral("name"), boards.at(i).name);
         settings.setValue(prefix + QStringLiteral("bootloader"), boards.at(i).bootloader);
+        settings.setValue(prefix + QStringLiteral("media"), boards.at(i).media);
     }
     settings.sync();
 }
@@ -328,6 +337,21 @@ void AppConfig::loadChips()
             board.id = settings.value(prefix + QStringLiteral("id")).toString();
             board.name = settings.value(prefix + QStringLiteral("name")).toString();
             board.bootloader = settings.value(prefix + QStringLiteral("bootloader")).toString();
+            // b*.media：本板型支持的介质，逗号分隔；留空则用芯片级 media。
+            // QSettings 对含逗号的值有两种读法：列表（sd, emmc）或带引号的整串（"sd,emmc"），
+            // 所以拿到列表后还要再看一眼是不是「一整串带逗号」。
+            const QVariant mediaValue = settings.value(prefix + QStringLiteral("media"));
+            QStringList mediaList = mediaValue.toStringList();
+            if (mediaList.size() <= 1) {
+                const QString text = mediaList.isEmpty() ? mediaValue.toString() : mediaList.first();
+                if (text.contains(QLatin1Char(',')))
+                    mediaList = text.split(QLatin1Char(','), Qt::SkipEmptyParts);
+            }
+            for (const QString& m : mediaList) {
+                const QString key = m.trimmed().toLower();
+                if (!key.isEmpty())
+                    board.media << key;
+            }
             // Bootloader 名字允许留空：官方包里的 imx-boot* 文件名随版本变化，
             // 留空时由「从官方 zip 提取」在解包后列出候选让操作员选。
             if (!board.id.isEmpty() && !board.name.isEmpty())

@@ -46,6 +46,8 @@ private:
     void writeFat(const QString& path, const QString& partitionId);
     void onScriptChanged(int index);
     void chooseCustomScript();
+    void showScriptContents();
+    void openScriptDoc();
     void updateScriptBox();
     QString currentMedia() const;
     QString fatDeviceVar() const;
@@ -112,6 +114,7 @@ private:
     QComboBox* m_mediaBox = nullptr;
     QComboBox* m_scriptBox = nullptr;
     QPushButton* m_scriptUploadBtn = nullptr;
+    QPushButton* m_scriptShowBtn = nullptr;
     QLabel* m_scriptHint = nullptr;
     QString m_scriptChoice;      // 选中的内置脚本名；空 = 跟随介质默认
     QString m_customScriptPath;   // 自定义 .lst 脚本路径；非空时优先

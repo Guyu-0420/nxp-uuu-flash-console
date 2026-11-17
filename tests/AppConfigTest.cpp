@@ -16,6 +16,7 @@ private slots:
     void allowsEmptyBootloader();
     void mediaScripts();
     void scriptNamesDeduped();
+    void mediaPerBoard();
 };
 
 void AppConfigTest::loadsAllChips()
@@ -119,6 +120,32 @@ void AppConfigTest::scriptNamesDeduped()
     QVERIFY(names.contains(QStringLiteral("sd_all")));
     QVERIFY(names.contains(QStringLiteral("nand")));
     QVERIFY(names.contains(QStringLiteral("nvme_all")));
+}
+
+// 介质列表按板型取：板型列了 media 就用它（且只保留芯片 [script] 里真有的），
+// 板型没列则回落芯片级 media。
+void AppConfigTest::mediaPerBoard()
+{
+    AppConfig config;
+    config.load();
+    const ChipConfig chip = config.chipConfig(QStringLiteral("MX95"));
+
+    // 板型自己列了介质：只返回列出的那些
+    const QStringList pro = chip.mediaForBoard(QStringLiteral("frdm-imx95-pro"));
+    QVERIFY(pro.contains(QStringLiteral("sd")));
+    QVERIFY(pro.contains(QStringLiteral("emmc")));
+    QVERIFY(pro.contains(QStringLiteral("qspi")));
+    QVERIFY(!pro.contains(QStringLiteral("nand")));   // 板型没列 nand
+
+    // 未知板型 → 回落芯片级 media（含 nand/nvme 等）
+    const QStringList unknown = chip.mediaForBoard(QStringLiteral("no-such-board"));
+    QCOMPARE(unknown, chip.media);
+
+    // 每个板型列出的介质都必须在该芯片的 [script] 里有对应脚本
+    for (const BoardProfile& b : chip.boards) {
+        for (const QString& m : chip.mediaForBoard(b.id))
+            QVERIFY2(chip.scripts.contains(m), qPrintable(b.id + "/" + m));
+    }
 }
 
 QTEST_GUILESS_MAIN(AppConfigTest)

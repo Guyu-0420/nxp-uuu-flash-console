@@ -173,3 +173,15 @@ uuu -t <秒> -b fat_write <本地文件> mmc <设备:分区> <目标文件名>
 | POST | /v1/cancel | `cancelAll`，或按 `taskId` 取消一条 |
 
 `POST /v1/flash` 正文：`bootloader`、`image`、`media`、`board`、`script`、`scriptPath`、`usbPath`。`usbPath` 为空时烧所有可烧设备。`script` 是内置脚本名，`scriptPath` 是 `.lst` 路径。
+
+### 3.11 查看脚本
+
+界面：「查看脚本…」。自定义 `.lst` 用系统默认程序打开，不调 uuu；内置脚本打印正文：
+
+```text
+uuu -bshow <内置脚本名>
+```
+
+不需要板子（`-bshow` 只打印脚本），退出码 0，输出按 Utility 模式打到日志。代码：`MainWindow::showScriptContents` → `TaskManager::showScript`。
+
+自己写脚本看 `自定义脚本说明.md`（随程序打包在 exe 同目录 `docs/`，菜单「脚本写法说明」打开）。

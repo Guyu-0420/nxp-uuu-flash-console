@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QMap>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 // 板型，对应 <chip>-config.cfg 的 [board]。
@@ -10,6 +11,7 @@ struct BoardProfile {
     QString id;
     QString name;
     QString bootloader;
+    QStringList media;   // 本板型支持的介质（b*.media）；空 = 用芯片级 media
 };
 
 // 每芯片配置，对应 <chip>-config.cfg。
@@ -37,6 +39,25 @@ struct ChipConfig {
                 out << it.value();
         }
         return out;
+    }
+
+    // 某板型可选的介质：板型自己列了就用它，否则回落到芯片级 media。
+    // 只保留该芯片 [script] 里真有的介质。
+    QStringList mediaForBoard(const QString& boardId) const
+    {
+        QStringList source = media;
+        for (const BoardProfile& board : boards) {
+            if (board.id == boardId && !board.media.isEmpty()) {
+                source = board.media;
+                break;
+            }
+        }
+        QStringList out;
+        for (const QString& m : source) {
+            if (scripts.contains(m) && !out.contains(m))
+                out << m;
+        }
+        return out.isEmpty() ? media : out;
     }
 };
 

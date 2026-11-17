@@ -19,6 +19,7 @@ public:
     QString submitError() const;
     void verifyCrc(const FlashRequest& request);
     void resetDevice();
+    void showScript(const QString& name);
     void listFatPartitions(const QString& media);
     void writeFatFile(const QString& filePath, const QString& media,
                       const QString& devicePartition, const QString& targetName);

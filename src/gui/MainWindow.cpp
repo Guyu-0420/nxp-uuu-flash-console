@@ -6,6 +6,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -167,6 +168,7 @@ void MainWindow::buildUi()
     menu->addAction(QStringLiteral("进入串行下载"), this, &MainWindow::goMaskrom);
     menu->addAction(QStringLiteral("打开镜像下载页"), this, &MainWindow::openDownloadPage);
     menu->addAction(QStringLiteral("打开入门指南"), this, &MainWindow::openGettingStarted);
+    menu->addAction(QStringLiteral("脚本写法说明"), this, &MainWindow::openScriptDoc);
     menu->addAction(QStringLiteral("功能说明"), this, [this] {
         if (m_tabs && m_guideTab)
             m_tabs->setCurrentWidget(m_guideTab);
@@ -339,6 +341,9 @@ void MainWindow::buildUi()
     m_scriptBox = new QComboBox;
     m_scriptBox->setToolTip(QStringLiteral(
         "默认用配置文件里该介质的脚本。选「自定义脚本文件…」才会改用一个 .lst。"));
+    m_scriptShowBtn = new QPushButton(QStringLiteral("查看脚本…"));
+    m_scriptShowBtn->setToolTip(QStringLiteral(
+        "看当前脚本的实际内容：自定义 .lst 用默认程序打开；内置脚本用 uuu -bshow 打印到日志。"));
     m_scriptUploadBtn = new QPushButton(QStringLiteral("上传自定义脚本…"));
     m_scriptUploadBtn->setToolTip(QStringLiteral(
         "选择本机的 .lst 脚本文件，用它代替配置文件里的脚本（优先级最高）。"));
@@ -348,6 +353,7 @@ void MainWindow::buildUi()
     auto scriptRow = new QHBoxLayout;
     scriptRow->setSpacing(8);
     scriptRow->addWidget(m_scriptBox, 1);
+    scriptRow->addWidget(m_scriptShowBtn);
     scriptRow->addWidget(m_scriptUploadBtn);
     auto scriptWrap = new QVBoxLayout;
     scriptWrap->setSpacing(2);
@@ -356,6 +362,7 @@ void MainWindow::buildUi()
     configForm->addRow(QStringLiteral("脚本"), scriptWrap);
     connect(m_scriptBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &MainWindow::onScriptChanged);
+    connect(m_scriptShowBtn, &QPushButton::clicked, this, &MainWindow::showScriptContents);
     connect(m_scriptUploadBtn, &QPushButton::clicked, this, &MainWindow::chooseCustomScript);
 
     m_zipBtn = new QPushButton(QStringLiteral("选择镜像包…"));
@@ -650,6 +657,10 @@ void MainWindow::showGuide(int index)
          "覆盖\n"
          "「脚本」下拉可改成该芯片的其它内置脚本，或「上传自定义脚本…」选一个 .lst；\n"
          "自定义 .lst 优先级最高。\n\n"
+         "自己写脚本\n"
+         "第一行 uuu_version，随后 # @名字 | 说明 声明参数，其余每行「协议: 命令 参数」。\n"
+         "先看现成的：点「查看脚本…」看内置脚本，数据目录 scripts/ 下有例子。\n"
+         "菜单「脚本写法说明」有完整写法与常见错误。\n\n"
          "操作\n"
          "常规流程不用改；特殊流程（如 NAND 整包 UBI）才在「脚本」行改。",
          0, "打开烧录"},
@@ -827,6 +838,42 @@ void MainWindow::chooseCustomScript()
     m_scriptHint->setText(QStringLiteral("自定义：%1").arg(QFileInfo(path).fileName()));
     m_scriptHint->setToolTip(path);
     updateUi();
+}
+
+// 「查看脚本…」：自定义 .lst 用默认程序打开；内置脚本用 uuu -bshow 打到日志。
+void MainWindow::showScriptContents()
+{
+    if (!m_customScriptPath.isEmpty()) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(m_customScriptPath));
+        m_log->appendPlainText(QStringLiteral("已打开自定义脚本：%1")
+                                   .arg(QDir::toNativeSeparators(m_customScriptPath)));
+        return;
+    }
+    const QString name = m_scriptBox && m_scriptBox->currentData().isValid()
+        ? m_scriptBox->currentData().toString() : QString();
+    if (name.isEmpty() || name == QLatin1String("__custom__")) {
+        m_log->appendPlainText(QStringLiteral("没有可查看的脚本：先在「脚本」里选一个。"));
+        return;
+    }
+    m_tasks.showScript(name);
+}
+
+// 「脚本写法说明」：优先打开随程序打包的说明；开发时回退到仓库里的 docs/。
+void MainWindow::openScriptDoc()
+{
+    const QString name = QStringLiteral("docs/自定义脚本说明.md");
+    const QStringList candidates = {
+        QCoreApplication::applicationDirPath() + QLatin1Char('/') + name,
+        QCoreApplication::applicationDirPath() + QStringLiteral("/../") + name,
+    };
+    for (const QString& path : candidates) {
+        if (QFileInfo::exists(path)) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+            return;
+        }
+    }
+    QMessageBox::information(this, QStringLiteral("脚本写法说明"),
+        QStringLiteral("没找到说明文件 %1。\n发布包里它在程序目录的 docs 文件夹下。").arg(name));
 }
 
 // fatwrite 的 u-boot 设备变量：SD → ${sd_dev}，eMMC → ${emmc_dev}（由 u-boot 展开）。
@@ -1618,10 +1665,13 @@ void MainWindow::updateBoards()
 {
     const ChipConfig chip = activeChipConfig();
     updateScriptBox();
-    if (m_boardChip == chip.name && m_boardBox->count() > 0)
+    // 缓存键含板型：换板型时介质列表要跟着变（不同板型支持的介质不同）。
+    const QString boardCacheKey = chip.name + QLatin1Char('|')
+        + (m_boardBox ? m_boardBox->currentData().toString() : QString());
+    if (m_boardChip == boardCacheKey && m_boardBox->count() > 0)
         return;
 
-    m_boardChip = chip.name;
+    m_boardChip = boardCacheKey;
     {
         const QSignalBlocker blocker(m_boardBox);
         m_boardBox->clear();
@@ -1638,7 +1688,9 @@ void MainWindow::updateBoards()
     if (m_mediaBox) {
         const QSignalBlocker blocker(m_mediaBox);
         m_mediaBox->clear();
-        for (const QString& media : chip.media)
+        // 介质列表按板型取：板型自己列了介质就用它，否则用芯片级。
+        const QString boardId = m_boardBox ? m_boardBox->currentData().toString() : QString();
+        for (const QString& media : chip.mediaForBoard(boardId))
             m_mediaBox->addItem(mediaDisplayName(media), media);
         int mediaIndex = m_mediaBox->findData(m_tasks.config().mediaId());
         if (mediaIndex < 0)
@@ -2121,6 +2173,8 @@ void MainWindow::updateUi()
         m_mediaBox->setEnabled(!flashing && !extracting);
     if (m_scriptBox)
         m_scriptBox->setEnabled(!flashing && !extracting);
+    if (m_scriptShowBtn)
+        m_scriptShowBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning);
     if (m_scriptUploadBtn)
         m_scriptUploadBtn->setEnabled(!flashing && !extracting);
     if (m_importBtn)
