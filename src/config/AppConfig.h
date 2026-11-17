@@ -79,8 +79,6 @@ public:
     bool resetAfterFlash() const;
     bool verifyAfterFlash() const;
     QString language() const;
-    bool advancedTab() const;
-    void setAdvancedTab(bool on);
 
     bool apiEnabled() const;
     int apiPort() const;
@@ -111,7 +109,6 @@ private:
     int m_timeoutSeconds = 30;
     bool m_resetAfterFlash = true;
     bool m_verifyAfterFlash = true;
-    bool m_advancedTab = false;
     bool m_apiEnabled = true;
     int m_apiPort = 8765;
     QString m_language = QStringLiteral("zh_CN");

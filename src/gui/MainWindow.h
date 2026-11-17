@@ -45,8 +45,8 @@ private:
     void onPartitionsChanged();
     void writeFat(const QString& path, const QString& partitionId);
     void onScriptChanged(int index);
+    void chooseCustomScript();
     void updateScriptBox();
-    void updateAdvancedTab();
     QString currentMedia() const;
     QString fatDeviceVar() const;
     QString fatPartsKey() const;
@@ -111,6 +111,7 @@ private:
     QComboBox* m_boardBox = nullptr;
     QComboBox* m_mediaBox = nullptr;
     QComboBox* m_scriptBox = nullptr;
+    QPushButton* m_scriptUploadBtn = nullptr;
     QLabel* m_scriptHint = nullptr;
     QString m_scriptChoice;      // 选中的内置脚本名；空 = 跟随介质默认
     QString m_customScriptPath;   // 自定义 .lst 脚本路径；非空时优先
@@ -152,8 +153,6 @@ private:
     QTextEdit* m_guideHow = nullptr;
     QPushButton* m_guideGo = nullptr;
     int m_guideTarget = 0;
-    QWidget* m_advTab = nullptr;
-    QAction* m_advAction = nullptr;
     QNetworkAccessManager m_network;
     QNetworkReply* m_downloadReply = nullptr;
     QString m_downloadPath;

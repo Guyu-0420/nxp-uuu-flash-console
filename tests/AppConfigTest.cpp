@@ -16,7 +16,6 @@ private slots:
     void allowsEmptyBootloader();
     void mediaScripts();
     void scriptNamesDeduped();
-    void advancedTabDefault();
 };
 
 void AppConfigTest::loadsAllChips()
@@ -120,14 +119,6 @@ void AppConfigTest::scriptNamesDeduped()
     QVERIFY(names.contains(QStringLiteral("sd_all")));
     QVERIFY(names.contains(QStringLiteral("nand")));
     QVERIFY(names.contains(QStringLiteral("nvme_all")));
-}
-
-void AppConfigTest::advancedTabDefault()
-{
-    AppConfig config;
-    config.load();
-    // 高级页默认隐藏；菜单「显示高级页」可打开，状态写进 config.ini 的 Ui/AdvancedTab。
-    QVERIFY(!config.advancedTab());
 }
 
 QTEST_GUILESS_MAIN(AppConfigTest)

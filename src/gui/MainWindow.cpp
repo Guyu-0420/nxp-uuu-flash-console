@@ -28,11 +28,13 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QSaveFile>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTabWidget>
+#include <QTextStream>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -92,7 +94,7 @@ MainWindow::MainWindow(QWidget* parent)
 {
     setWindowTitle(QStringLiteral("NXP UUU Flash Console"));
     setWindowIcon(QIcon(appIconPixmap(64)));
-    resize(1160, 780);
+    resize(1240, 820);
     setMinimumSize(1000, 640);
     buildUi();
     loadSettings();
@@ -169,13 +171,6 @@ void MainWindow::buildUi()
         if (m_tabs && m_guideTab)
             m_tabs->setCurrentWidget(m_guideTab);
     });
-    m_advAction = menu->addAction(QStringLiteral("显示高级页"));
-    m_advAction->setCheckable(true);
-    m_advAction->setChecked(m_tasks.config().advancedTab());
-    connect(m_advAction, &QAction::toggled, this, [this](bool on) {
-        m_tasks.config().setAdvancedTab(on);
-        updateAdvancedTab();
-    });
     menu->addAction(QStringLiteral("关于"), this, &MainWindow::about);
 
     auto central = new QWidget(this);
@@ -234,7 +229,7 @@ void MainWindow::buildUi()
     root->addLayout(header);
 
     m_banner = new QLabel(QStringLiteral("步骤 1：拨码置于串行下载，USB 接下载口，上电。"));
-    m_banner->setMinimumHeight(44);
+    m_banner->setMinimumHeight(36);
     m_banner->setWordWrap(true);
     m_banner->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     m_banner->setContentsMargins(12, 0, 12, 0);
@@ -272,7 +267,7 @@ void MainWindow::buildUi()
     configForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     configForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     configForm->setHorizontalSpacing(16);
-    configForm->setVerticalSpacing(8);
+    configForm->setVerticalSpacing(6);
 
     m_boardBox = new QComboBox;
     configForm->addRow(QStringLiteral("板型"), m_boardBox);
@@ -340,6 +335,29 @@ void MainWindow::buildUi()
         updateUi();
     });
 
+    // 「脚本」行：默认跟随目标介质，可改成该芯片的其它内置脚本或自定义 .lst。
+    m_scriptBox = new QComboBox;
+    m_scriptBox->setToolTip(QStringLiteral(
+        "默认用配置文件里该介质的脚本。选「自定义脚本文件…」才会改用一个 .lst。"));
+    m_scriptUploadBtn = new QPushButton(QStringLiteral("上传自定义脚本…"));
+    m_scriptUploadBtn->setToolTip(QStringLiteral(
+        "选择本机的 .lst 脚本文件，用它代替配置文件里的脚本（优先级最高）。"));
+    m_scriptHint = new QLabel;
+    m_scriptHint->setWordWrap(true);
+    m_scriptHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+    auto scriptRow = new QHBoxLayout;
+    scriptRow->setSpacing(8);
+    scriptRow->addWidget(m_scriptBox, 1);
+    scriptRow->addWidget(m_scriptUploadBtn);
+    auto scriptWrap = new QVBoxLayout;
+    scriptWrap->setSpacing(2);
+    scriptWrap->addLayout(scriptRow);
+    scriptWrap->addWidget(m_scriptHint);
+    configForm->addRow(QStringLiteral("脚本"), scriptWrap);
+    connect(m_scriptBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onScriptChanged);
+    connect(m_scriptUploadBtn, &QPushButton::clicked, this, &MainWindow::chooseCustomScript);
+
     m_zipBtn = new QPushButton(QStringLiteral("选择镜像包…"));
     m_zipBtn->setObjectName(QStringLiteral("startButton"));
     m_zipBtn->setToolTip(QStringLiteral("选择 BSP 压缩包，填入启动文件与系统镜像"));
@@ -372,13 +390,12 @@ void MainWindow::buildUi()
     configForm->addRow(QStringLiteral("系统镜像"), linuxWrap);
     configForm->addRow(QString(), m_versionHint);
 
-    auto fatBox = new QGroupBox(QStringLiteral("FAT 写入"));
-    fatBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    auto fatBox = new QGroupBox(QStringLiteral("FAT 写入（可选）"));
+    fatBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto fatLayout = new QVBoxLayout(fatBox);
     fatLayout->setSpacing(8);
 
-    m_fatStatus = new QLabel(QStringLiteral(
-        "设备停在 Fastboot 时，向 FAT 分区根目录写入一个文件。"));
+    m_fatStatus = new QLabel(QStringLiteral("设备停在 Fastboot 时可用。"));
     m_fatStatus->setWordWrap(true);
     m_fatStatus->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     fatLayout->addWidget(m_fatStatus);
@@ -405,12 +422,19 @@ void MainWindow::buildUi()
 
     m_fatDrop = new DropZone;
     m_fatDrop->setText(QStringLiteral("拖入文件，写入 FAT 分区根目录"));
+    m_fatDrop->setMinimumHeight(40);
     m_fatDrop->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     fatLayout->addWidget(m_fatDrop, 1);
 
     connect(m_fatDrop, &DropZone::fileDropped, this, &MainWindow::onFatFileChosen);
     connect(m_fatReadBtn, &QPushButton::clicked, this, &MainWindow::refreshFatPartitions);
     connect(m_fatWriteBtn, &QPushButton::clicked, this, &MainWindow::onFatWriteClicked);
+
+    m_verifyBtn = new QPushButton(QStringLiteral("读回校验（CRC）"));
+    m_resetBtn = new QPushButton(QStringLiteral("重启设备"));
+    m_utilityResult = new QLabel;
+    m_utilityResult->setWordWrap(true);
+    m_utilityResult->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
 
     auto taskBox = new QGroupBox(QStringLiteral("烧录任务"));
     taskBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -468,11 +492,13 @@ void MainWindow::buildUi()
     m_bootCheck->setVisible(false);
     taskLayout->addWidget(m_bootCheck);
 
-    m_verifyBtn = new QPushButton(QStringLiteral("读回校验（CRC）"));
-    m_resetBtn = new QPushButton(QStringLiteral("重启设备"));
-    m_utilityResult = new QLabel;
-    m_utilityResult->setWordWrap(true);
-    m_utilityResult->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+    // 烧录完停在 Fastboot 时用：读回校验 / 重启设备。
+    auto utilityRow = new QHBoxLayout;
+    utilityRow->addWidget(m_verifyBtn);
+    utilityRow->addWidget(m_resetBtn);
+    utilityRow->addStretch(1);
+    taskLayout->addLayout(utilityRow);
+    taskLayout->addWidget(m_utilityResult);
 
     m_sdInfo = new QLabel;
     m_sdInfo->setWordWrap(true);
@@ -481,20 +507,34 @@ void MainWindow::buildUi()
     taskLayout->addWidget(m_sdInfo);
     taskLayout->addStretch(1);
 
-    auto grid = new QGridLayout;
-    grid->setHorizontalSpacing(10);
-    grid->setVerticalSpacing(0);
-    grid->addWidget(deviceBox, 0, 0);
-    grid->addWidget(configBox, 1, 0);
-    grid->addWidget(taskBox, 0, 1, 2, 1);
-    grid->setRowStretch(0, 0);
-    grid->setRowStretch(1, 1);
-    grid->setColumnStretch(0, 3);
-    grid->setColumnStretch(1, 2);
-    flashLayout->addLayout(grid, 1);
+    // 左列：设备 + 烧录配置 + FAT 写入；右列：烧录任务。
+    auto leftCol = new QWidget;
+    auto leftLayout = new QVBoxLayout(leftCol);
+    leftLayout->setContentsMargins(0, 0, 0, 0);
+    leftLayout->setSpacing(10);
+    leftLayout->addWidget(deviceBox);
+    leftLayout->addWidget(configBox);
+    leftLayout->addWidget(fatBox, 1);
+
+    auto pageCols = new QWidget;
+    auto columns = new QHBoxLayout(pageCols);
+    columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(10);
+    columns->addWidget(leftCol, 3);
+    columns->addWidget(taskBox, 2);
+
+    // 整个页面放进滚动区：窗口变小时内部滚动，各模块保持自然尺寸，不互相挤压。
+    // 显式给出可收缩的最小高度：否则滚动区会把内容的 minimumSizeHint 传给窗口，窗口就再也缩不小。
+    auto pageScroll = new QScrollArea;
+    pageScroll->setWidgetResizable(true);
+    pageScroll->setFrameShape(QFrame::NoFrame);
+    pageScroll->setWidget(pageCols);
+    pageScroll->setMinimumHeight(200);
+    flashLayout->addWidget(pageScroll, 1);
 
     auto logBox = new QGroupBox(QStringLiteral("命令行输出"));
     logBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    logBox->setMaximumHeight(140);
     auto logLayout = new QVBoxLayout(logBox);
     auto logActions = new QHBoxLayout;
     logActions->addStretch(1);
@@ -505,52 +545,13 @@ void MainWindow::buildUi()
     logLayout->addLayout(logActions);
     m_log = new QPlainTextEdit;
     m_log->setReadOnly(true);
-    m_log->setMinimumHeight(72);
+    m_log->setMinimumHeight(48);
     m_log->setMaximumBlockCount(5000);
     m_log->setStyleSheet(QStringLiteral("font-family:Menlo,Consolas,monospace;font-size:13px;"));
     logLayout->addWidget(m_log, 1);
 
     connect(clearBtn, &QPushButton::clicked, m_log, &QPlainTextEdit::clear);
     connect(exportBtn, &QPushButton::clicked, this, &MainWindow::exportLog);
-
-    auto scriptTab = new QWidget;
-    auto scriptLayout = new QHBoxLayout(scriptTab);
-    scriptLayout->setContentsMargins(0, 8, 0, 0);
-    scriptLayout->setSpacing(10);
-    auto scriptBox = new QGroupBox(QStringLiteral("脚本"));
-    scriptBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    auto scriptBoxLayout = new QVBoxLayout(scriptBox);
-    auto advBanner = new QLabel(QStringLiteral(
-        "脚本由芯片配置文件按目标介质确定：SD = sd_all，eMMC = emmc_all，NAND = nand。更改「目标介质」即切换脚本。"));
-    advBanner->setWordWrap(true);
-    advBanner->setStyleSheet(QStringLiteral(
-        "background:#fffaeb;color:#b54708;border:1px solid #fedf89;border-radius:8px;padding:10px;font-weight:400;"));
-    scriptBoxLayout->addWidget(advBanner);
-    m_scriptBox = new QComboBox;
-    m_scriptBox->setToolTip(QStringLiteral(
-        "默认用配置文件里该介质的脚本。选「自定义脚本文件…」才会改用一个 .lst。"));
-    m_scriptHint = new QLabel;
-    m_scriptHint->setWordWrap(true);
-    m_scriptHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-    scriptBoxLayout->addWidget(m_scriptBox);
-    scriptBoxLayout->addWidget(m_scriptHint);
-    connect(m_scriptBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &MainWindow::onScriptChanged);
-    auto scriptHelp = new QLabel(QStringLiteral(
-        "优先级：自定义 .lst > 此处所选脚本 > 配置文件。\n"
-        "烧录任务按该脚本执行。FAT 写入在右侧，不改变烧录脚本。"));
-    scriptHelp->setWordWrap(true);
-    scriptHelp->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-    scriptBoxLayout->addWidget(scriptHelp);
-    auto utilityRow = new QHBoxLayout;
-    utilityRow->addWidget(m_verifyBtn);
-    utilityRow->addWidget(m_resetBtn);
-    utilityRow->addStretch(1);
-    scriptBoxLayout->addLayout(utilityRow);
-    scriptBoxLayout->addWidget(m_utilityResult);
-    scriptBoxLayout->addStretch(1);
-    scriptLayout->addWidget(scriptBox, 1);
-    scriptLayout->addWidget(fatBox, 1);
 
     m_flashTab = flashTab;
     m_tabs->addTab(flashTab, QStringLiteral("烧录"));
@@ -561,6 +562,8 @@ void MainWindow::buildUi()
     guideLayout->setSpacing(10);
     m_guideList = new QListWidget;
     m_guideList->setFixedWidth(220);
+    // 列表的 sizeHint 高度是“显示全部条目”，不限定会把窗口最小高度撑到 ~680。
+    m_guideList->setMinimumHeight(120);
     m_guideList->addItems({
         QStringLiteral("整卡烧录"),
         QStringLiteral("启动镜像"),
@@ -595,8 +598,6 @@ void MainWindow::buildUi()
     m_guideList->setCurrentRow(0);
     m_tabs->addTab(m_guideTab, QStringLiteral("功能说明"));
 
-    m_advTab = scriptTab;
-    updateAdvancedTab();
     root->addWidget(m_tabs, 3);
     root->addWidget(logBox, 2);
 }
@@ -639,21 +640,19 @@ void MainWindow::showGuide(int index)
          "前提\n"
          "设备停在 Fastboot。整卡烧录结束且未断电时即处于该状态。\n\n"
          "操作\n"
-         "1. 菜单勾选「显示高级页」。\n"
-         "2. 在「FAT 写入」中，单分区直接拖入文件。\n"
-         "3. 多分区时先选择分区，再拖入或「选择文件写入…」。",
-         1, "打开高级"},
+         "1. 在「烧录」页的「FAT 写入」里，单分区直接拖入文件。\n"
+         "2. 多分区时先选择分区，再拖入或「选择文件写入…」。",
+         0, "打开烧录"},
         {"脚本",
-         "来源\n"
-         "芯片配置文件 [script]。随「目标介质」切换。烧录任务显示本次脚本名。\n\n"
          "默认\n"
-         "SD = sd_all，eMMC = emmc_all，NVMe = nvme_all\n"
-         "NAND = nand，QSPI NOR = qspi，SPI NAND = spi_nand\n\n"
-         "覆盖顺序\n"
-         "自定义 .lst > 高级页所选脚本 > 配置文件。\n\n"
+         "芯片配置文件 [script] 按「目标介质」给：SD = sd_all，eMMC = emmc_all，\n"
+         "NVMe = nvme_all，NAND = nand，QSPI NOR = qspi，SPI NAND = spi_nand。\n\n"
+         "覆盖\n"
+         "「脚本」下拉可改成该芯片的其它内置脚本，或「上传自定义脚本…」选一个 .lst；\n"
+         "自定义 .lst 优先级最高。\n\n"
          "操作\n"
-         "特殊流程在高级页修改下拉项，或选择「自定义脚本文件…」。",
-         1, "打开高级"},
+         "常规流程不用改；特殊流程（如 NAND 整包 UBI）才在「脚本」行改。",
+         0, "打开烧录"},
         {"启动介质",
          "可选\n"
          "SD 卡、eMMC、NAND、QSPI NOR、SPI NAND、NVMe。须与启动拨码一致。\n\n"
@@ -685,16 +684,16 @@ void MainWindow::showGuide(int index)
          "从存储读回，与镜像逐段比对 CRC32。跳过前 8MB 启动区。\n"
          "NAND、QSPI NOR、SPI NAND、NVMe 无此操作。\n\n"
          "操作\n"
-         "菜单勾选「显示高级页」，执行「读回校验（CRC）」。",
-         1, "打开高级"},
+         "在「烧录」页的「烧录任务」里执行「读回校验（CRC）」。",
+         0, "打开烧录"},
         {"重启设备",
          "适用\n"
          "设备停在 Fastboot。整卡烧录结束且未断电时即处于该状态。\n\n"
          "行为\n"
          "向设备发送重启，由拨码决定下次启动介质。\n\n"
          "操作\n"
-         "菜单勾选「显示高级页」，执行「重启设备」。",
-         1, "打开高级"},
+         "在「烧录」页的「烧录任务」里执行「重启设备」。",
+         0, "打开烧录"},
         {"本机 API",
          "监听\n"
          "127.0.0.1，仅本机。\n\n"
@@ -729,13 +728,6 @@ void MainWindow::showGuide(int index)
 
 void MainWindow::openGuideTarget()
 {
-    if (m_guideTarget == 1) {
-        if (m_advAction && !m_advAction->isChecked())
-            m_advAction->setChecked(true);
-        if (m_advTab)
-            m_tabs->setCurrentWidget(m_advTab);
-        return;
-    }
     if (m_flashTab)
         m_tabs->setCurrentWidget(m_flashTab);
 }
@@ -802,6 +794,20 @@ void MainWindow::onScriptChanged(int index)
         m_scriptHint->clear();
         m_scriptHint->setToolTip(QString());
         updateUi();
+        return;
+    }
+    chooseCustomScript();
+}
+
+// 「上传自定义脚本…」按钮：直接选一个 .lst；下拉里没有这一项时也能用。
+void MainWindow::chooseCustomScript()
+{
+    if (!m_scriptBox)
+        return;
+    const int customIndex = m_scriptBox->findData(QStringLiteral("__custom__"));
+    if (customIndex >= 0 && m_scriptBox->currentIndex() != customIndex) {
+        // 切到「自定义脚本文件…」会触发 onScriptChanged，弹出文件选择。
+        m_scriptBox->setCurrentIndex(customIndex);
         return;
     }
     const QString startDir = m_customScriptPath.isEmpty()
@@ -2115,6 +2121,8 @@ void MainWindow::updateUi()
         m_mediaBox->setEnabled(!flashing && !extracting);
     if (m_scriptBox)
         m_scriptBox->setEnabled(!flashing && !extracting);
+    if (m_scriptUploadBtn)
+        m_scriptUploadBtn->setEnabled(!flashing && !extracting);
     if (m_importBtn)
         m_importBtn->setEnabled(!flashing && !extracting);
     if (m_exportBtn)
@@ -2383,21 +2391,8 @@ void MainWindow::updateUi()
         m_fatDrop->setActive(fbDevice && fatOk && !flashing && !extracting && !utilityRunning);
     }
     if (m_fatMedia)
-        m_fatMedia->setText(QStringLiteral("目标介质：%1。整卡烧录在「烧录」页。")
+        m_fatMedia->setText(QStringLiteral("目标介质：%1。")
                                 .arg(mediaDisplayName(media)));
-}
-
-// 高级页给维修 / 工程用：默认显示，可在菜单「显示高级页」里隐藏，流水线工人不用管。
-void MainWindow::updateAdvancedTab()
-{
-    if (!m_tabs || !m_advTab)
-        return;
-    const bool wanted = m_tasks.config().advancedTab();
-    const int index = m_tabs->indexOf(m_advTab);
-    if (wanted && index < 0)
-        m_tabs->addTab(m_advTab, QStringLiteral("高级"));
-    else if (!wanted && index >= 0)
-        m_tabs->removeTab(index);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)

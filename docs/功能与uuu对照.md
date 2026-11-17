@@ -22,28 +22,19 @@
 
 工作目录：有系统镜像时用镜像所在目录，否则用启动文件所在目录。
 
-## 2. 烧录用哪个脚本
+## 2. 烧录脚本选择
 
-按下面优先级取，**下面的覆盖上面的**；高级页两个入口默认都不动，正常烧录走第 1 项：
+界面不让人直接写命令，只选“用哪个脚本”。三种来源，优先级从低到高：
 
-1. **配置文件默认值**：芯片配置 `config/<chip>-config.cfg` 的 `[script]` 段，键是介质（如 `sd = sd_all`）。cfg 里没写当前介质时，用代码里的默认表（见下）。
-2. **高级页「脚本」下拉**：选了某个内置脚本，就用它。
-3. **高级页「自定义脚本文件…」**：选了 `.lst` 文件，就用该文件路径，优先级最高。
+1. **自动（默认）**：插上板子，程序按 `uuu -lsusb` 报出的芯片名（如 `MX95`）选本地配置 `config/<chip>-config.cfg`，用它 `[script]` 段里该介质的脚本。
+2. **用户选介质**：一颗芯片通常支持多种介质（SD / eMMC / NAND / QSPI NOR / SPI NAND / NVMe），cfg 里每种介质一行；界面上选「目标介质」，脚本随之切换。
+3. **用户自定义脚本**：界面上点「上传自定义脚本…」选一个 `.lst` 文件，优先级最高。
 
 第 1、2 项传给 uuu 的是**脚本名**（`uuu -b sd_all`）；第 3 项传的是**文件路径**（`uuu -b D:/xxx.lst`）。
 
-代码位置：`TaskManager::startJob`（`src/task/TaskManager.cpp`）。
+叠加顺序（后面覆盖前面，`TaskManager::startJob`）：cfg 的 `[script].<介质>` → 界面下拉选的脚本名 → 自定义 `.lst` 路径。
 
-cfg 里没配 `[script]` 时用的默认脚本（`defaultScriptForMedia`，`src/config/AppConfig.cpp`）：
-
-| 介质 | 默认脚本 |
-| --- | --- |
-| sd | sd_all |
-| emmc | emmc_all |
-| nvme | nvme_all |
-| nand | nand |
-| qspi | qspi |
-| spi_nand | spi_nand |
+脚本文件类型：用户只需要 `.lst`（uuu 外部脚本，纯文本，见 `uuu功能说明.md` 第 5 节）；文件选择框另允许 `*.auto`。uuu 本身还能把目录、zip、单条命令当 `-b` 参数，我们不用。
 
 ### 2.1 要不要带系统镜像
 
@@ -61,7 +52,7 @@ NAND / QSPI NOR / SPI NAND 只烧 Bootloader，命令行只带一个文件。
 
 ### 3.1 检测设备
 
-界面：「再查一次」，以及每 3 秒自动检测（烧录和高级操作进行时不检测）。
+界面：「再查一次」，以及每 3 秒自动检测（烧录和读回 / 重启进行时不检测）。
 
 ```text
 uuu -lsusb

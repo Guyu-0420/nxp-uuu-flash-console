@@ -162,14 +162,6 @@ bool AppConfig::hasChip(const QString& chip) const
 }
 QString AppConfig::configError() const { return m_configError; }
 
-bool AppConfig::advancedTab() const { return m_advancedTab; }
-
-void AppConfig::setAdvancedTab(bool on)
-{
-    m_advancedTab = on;
-    saveGlobal();
-}
-
 void AppConfig::setUuuPath(const QString& path)
 {
     m_uuuPath = path;
@@ -222,7 +214,6 @@ void AppConfig::loadGlobal()
     m_mediaId = settings.value(QStringLiteral("Tool/Media"), m_mediaId).toString();
     m_resetAfterFlash = settings.value(QStringLiteral("Flash/ResetAfterFlash"), m_resetAfterFlash).toBool();
     m_verifyAfterFlash = settings.value(QStringLiteral("Flash/VerifyAfterFlash"), m_verifyAfterFlash).toBool();
-    m_advancedTab = settings.value(QStringLiteral("Ui/AdvancedTab"), m_advancedTab).toBool();
     m_apiEnabled = settings.value(QStringLiteral("Api/Enabled"), m_apiEnabled).toBool();
     m_apiPort = settings.value(QStringLiteral("Api/Port"), m_apiPort).toInt();
     if (m_apiPort <= 0 || m_apiPort > 65535)
@@ -251,7 +242,6 @@ void AppConfig::saveGlobal()
     settings.setValue(QStringLiteral("Tool/Media"), m_mediaId);
     settings.setValue(QStringLiteral("Flash/ResetAfterFlash"), m_resetAfterFlash);
     settings.setValue(QStringLiteral("Flash/VerifyAfterFlash"), m_verifyAfterFlash);
-    settings.setValue(QStringLiteral("Ui/AdvancedTab"), m_advancedTab);
     settings.setValue(QStringLiteral("Api/Enabled"), m_apiEnabled);
     settings.setValue(QStringLiteral("Api/Port"), m_apiPort);
     settings.setValue(QStringLiteral("Log/LogDir"), m_logDir);
