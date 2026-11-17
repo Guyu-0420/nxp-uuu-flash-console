@@ -623,7 +623,7 @@ void MainWindow::showGuide(int index)
          "适用\n"
          "SD、eMMC、NVMe。写入启动文件与系统镜像，覆盖目标介质。\n\n"
          "前提\n"
-         "设备处于串行下载（SDPS 或 SDP），且已选择镜像包。\n\n"
+         "设备处于串行下载（SDPS 或 SDP），且已选择镜像包。\n整批共用同一份启动文件与镜像；一批出现多种芯片时会提示，默认不继续。\n\n"
          "操作\n"
          "1. 拨码置于串行下载，USB 接下载口，上电。\n"
          "2. 在「烧录」选择板型与介质。介质与拨码一致。\n"
@@ -770,8 +770,33 @@ void MainWindow::detect()
     m_tasks.detect();
 }
 
+// 一批里出现多种芯片时提示：整批共用同一份 Bootloader 与镜像，可能烧错。
+bool MainWindow::confirmMixedChips()
+{
+    QStringList chips;
+    for (const DeviceInfo& device : m_tasks.devices()) {
+        if (!m_tasks.isFlashTarget(device))
+            continue;
+        if (!device.chip.isEmpty() && !chips.contains(device.chip))
+            chips << device.chip;
+    }
+    if (chips.size() < 2)
+        return true;
+    const auto answer = QMessageBox::warning(
+        this, QStringLiteral("芯片不一致"),
+        QStringLiteral("检测到 %1 种可烧录芯片（%2），"
+                       "但整批共用同一份 Bootloader 与镜像，继续可能把镜像烧到不匹配的芯片上。\n\n"
+                       "确认要继续吗？")
+            .arg(chips.size())
+            .arg(chips.join(QStringLiteral("、"))),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    return answer == QMessageBox::Yes;
+}
+
 void MainWindow::startFlash()
 {
+    if (!confirmMixedChips())
+        return;
     FlashRequest request;
     request.bootloaderPath = m_bootEdit->text();
     request.linuxImagePath = m_linuxEdit->text();
@@ -2238,6 +2263,13 @@ void MainWindow::updateUi()
             skipped.push_back(device);
     }
 
+    QStringList readyChips;
+    for (const DeviceInfo& device : ready) {
+        if (!device.chip.isEmpty() && !readyChips.contains(device.chip))
+            readyChips << device.chip;
+    }
+    const bool mixedChips = readyChips.size() > 1;
+
     QString chip = QStringLiteral("—");
     QString protocol = QStringLiteral("—");
     QString usb = QStringLiteral("—");
@@ -2322,10 +2354,23 @@ void MainWindow::updateUi()
             for (const DeviceInfo& device : skipped)
                 rows << device.raw;
         }
-        hint = ready.size() > 1 || !skipped.isEmpty() ? rows.join(QLatin1Char('\n')) : QString();
-        bannerBg = QStringLiteral("#ecfdf3");
-        bannerFg = QStringLiteral("#067647");
-        dot = QStringLiteral("#12b76a");
+        if (mixedChips) {
+            banner = QStringLiteral("已连接 %1 台，芯片不一致").arg(ready.size());
+            rows.prepend(QStringLiteral("检测到 %1 种可烧录芯片（%2），"
+                                          "但整批共用同一份 Bootloader 与镜像，可能烧错。"
+                                          "请只保留一种芯片后重试。")
+                             .arg(readyChips.size())
+                             .arg(readyChips.join(QStringLiteral("、"))));
+            hint = rows.join(QLatin1Char('\n'));
+            bannerBg = QStringLiteral("#fffaeb");
+            bannerFg = QStringLiteral("#b54708");
+            dot = QStringLiteral("#f79009");
+        } else {
+            hint = ready.size() > 1 || !skipped.isEmpty() ? rows.join(QLatin1Char('\n')) : QString();
+            bannerBg = QStringLiteral("#ecfdf3");
+            bannerFg = QStringLiteral("#067647");
+            dot = QStringLiteral("#12b76a");
+        }
     }
 
     if (!flashing && m_holdResult) {

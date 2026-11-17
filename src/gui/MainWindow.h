@@ -39,6 +39,7 @@ private:
     void saveFiles();
     void detect();
     void startFlash();
+    bool confirmMixedChips();
     void onFatFileChosen(const QString& path);
     void onFatWriteClicked();
     void refreshFatPartitions();

@@ -70,6 +70,8 @@ uuu -m <usbPath> -t <秒> -T <秒> -b <脚本> <启动文件> [系统镜像]
 
 代码：`MainWindow::startFlash` → `TaskManager::submit` → `startJob` → `UUUAdapter::start`。
 
+整批共用同一份启动文件与系统镜像，脚本按每台设备自己的芯片配置查。因此一批里出现多种芯片时（如 MX93 + MX95），界面给出提示，点「开始」时再确认一次；默认不继续。代码：`MainWindow::confirmMixedChips`。
+
 阶段由 uuu 输出行决定，`OutputParser`：`SDP:` / `SDPS:` / `SDPV:` 为加载启动文件，进入 `FB:` 之前为等待 Fastboot，`FB:` 且含 `flash` 为写镜像，`FB: done` 或 `Success 1 Failure 0` 为完成。
 
 ### 3.3 取消
