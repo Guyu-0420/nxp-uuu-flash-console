@@ -11,7 +11,10 @@ struct BoardProfile {
     QString id;
     QString name;
     QString bootloader;
-    QStringList media;   // 本板型支持的介质（b*.media）；空 = 用芯片级 media
+    QStringList media;    // 可烧录介质（b*.media）= uuu 能写入的介质；空 = 用芯片级 media
+    QStringList onboard;  // 板载存储（b*.onboard）= 硬件存在性，可能与 media 不同
+                          // （如 MX8MQ 板载 QSPI，但 Boot ROM 不支持从 QSPI 直接启动，
+                          //  故 onboard 含 qspi 而 media 不含）
 };
 
 // 每芯片配置，对应 <chip>-config.cfg。
@@ -99,6 +102,7 @@ public:
 
     bool resetAfterFlash() const;
     bool verifyAfterFlash() const;
+    void setVerifyAfterFlash(bool on);
     QString language() const;
 
     bool apiEnabled() const;

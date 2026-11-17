@@ -3,6 +3,7 @@
 #include "uuu/OutputParser.h"
 
 #include "task/PartitionTable.h"
+#include "task/VerifyScript.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -251,16 +252,17 @@ void TaskManager::verifyCrc(const FlashRequest& request)
 {
     if (isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())
         return;
-    const QString image = QFileInfo(request.linuxImagePath).absoluteFilePath();
-    if (request.linuxImagePath.isEmpty() || !QFileInfo::exists(image))
-        return;
 
-    // 读回校验只支持 mmc 块设备（SD / eMMC）；NAND/QSPI/SPI NAND/NVMe 没有对应流程。
     const QString media = request.media.isEmpty() ? QStringLiteral("sd") : request.media.toLower();
     if (!mediaSupportsCrcVerify(media))
         return;
-    const QString deviceVar = media == QLatin1String("emmc")
-        ? QStringLiteral("${emmc_dev}") : QStringLiteral("${sd_dev}");
+
+    // 比谁：整卡烧录的（SD / eMMC / NVMe）比 wic；QSPI 比启动文件。
+    const QString comparePath = mediaVerifyUsesImage(media) ? request.linuxImagePath
+                                                           : request.bootloaderPath;
+    const QString image = QFileInfo(comparePath).absoluteFilePath();
+    if (comparePath.isEmpty() || !QFileInfo::exists(image))
+        return;
 
     const QString scriptDir = QDir(storageDir()).filePath(QStringLiteral("scripts"));
     QDir().mkpath(scriptDir);
@@ -269,23 +271,14 @@ void TaskManager::verifyCrc(const FlashRequest& request)
         QFile file(scriptPath);
         if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
             return;
-        file.write(QStringLiteral(
-            "uuu_version 1.5.243\n"
-            "\n"
-            "# @_image                | wic image to verify (read back and compare CRC32)\n"
-            "\n"
-            "FB: ucmd setenv fastboot_dev mmc\n"
-            "FB: ucmd setenv mmcdev %1\n"
-            "FB: ucmd mmc dev %1\n"
-            "FB: crc -f _image -seek 0x800000 -skip 0x800000\n"
-            "FB: done\n").arg(deviceVar).toUtf8());
+        file.write(VerifyScript::body(media).toUtf8());
     }
 
     m_utility = true;
     m_utilityTitle = QStringLiteral("读回校验");
     emit activityChanged();
     emit logLine(QString(),
-                  QStringLiteral("开始读回校验：uuu -b %1 %2（跳过前 8MB 启动区）").arg(scriptPath, image));
+                  QStringLiteral("开始读回校验：uuu -b %1 %2").arg(scriptPath, image));
     m_uuu.runUtility({QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
                        QStringLiteral("-b"), scriptPath, image},
                       QFileInfo(image).absolutePath());

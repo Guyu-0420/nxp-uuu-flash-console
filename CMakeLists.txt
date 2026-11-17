@@ -219,6 +219,18 @@ if(BUILD_TESTING)
         uvs_copy_runtime_dlls(script-builder-tests)
     endif()
 
+    add_executable(verify-script-tests
+        tests/VerifyScriptTest.cpp
+        src/task/VerifyScript.h
+        src/task/TaskRecord.h
+    )
+    target_include_directories(verify-script-tests PRIVATE src)
+    target_link_libraries(verify-script-tests PRIVATE Qt6::Test)
+    add_test(NAME verify-script-tests COMMAND verify-script-tests)
+    if(WIN32)
+        uvs_copy_runtime_dlls(verify-script-tests)
+    endif()
+
     add_executable(app-config-tests
         tests/AppConfigTest.cpp
         src/config/AppConfig.h

@@ -157,7 +157,7 @@ FB: crc -f _image -seek 0x800000 -skip 0x800000
 FB: done
 ```
 
-读回校验目前只做 mmc 块设备：SD 用 `verify_sd.lst`（`${sd_dev}`），eMMC 用 `verify_emmc.lst`（`${emmc_dev}`）；NAND / QSPI / SPI NAND / NVMe 暂不支持读回。
+读回校验做 SD / eMMC / NVMe（比 wic）与 QSPI（比启动文件）：SD 用 `verify_sd.lst`（`${sd_dev}`），eMMC 用 `verify_emmc.lst`（`${emmc_dev}`），NVMe 用 `-format "nvme read $loadaddr" -blksz 512`，QSPI 用 `-format "sf read $loadaddr" -blksz 1`；NAND / SPI NAND 暂不支持。
 
 界面「脚本」下拉就基于这个机制：默认用 cfg 里该介质的内置脚本，也可以选「自定义脚本文件…」指定外部 `.lst`（如 NAND 整包 UBI/UBIFS 脚本），`-b` 后按脚本声明的参数顺序传文件。
 
@@ -174,7 +174,7 @@ FB: done
 | --- | --- | --- |
 | 检测设备 | `uuu -lsusb` | 输出解析成 芯片/协议/Vid/Pid |
 | 开始烧录 | `uuu -t 30 -T 30 -b <脚本> <bootloader> [<wic>]` | 按介质选内置脚本（sd_all/emmc_all/nand/…），见 2.1 |
-| 读回校验（CRC） | `uuu -t 30 -b <数据目录>/scripts/verify_sd.lst <wic>` | 见第 5 节；跳过前 8MB 启动区 |
+| 读回校验（CRC） | `uuu -t 30 -b <数据目录>/scripts/verify_<介质>.lst <wic 或启动文件>` | 见第 5 节；SD / eMMC 跳过前 8MB 启动区 |
 | 重启设备 | `uuu -t 30 FB: reboot` | fastboot 协议 reboot，板子回 OKAY 后重启 |
 | 取消 | 给 uuu 发 Ctrl+Break（Windows） | 源码 ctrl_c_handle |
 

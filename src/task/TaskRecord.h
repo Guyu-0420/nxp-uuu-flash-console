@@ -133,11 +133,28 @@ inline bool mediaNeedsImage(const QString& media)
         || key == QLatin1String("nvme");
 }
 
-// 读回校验（FB: crc 从存储读回比对）只适用于 mmc 块设备（SD / eMMC）。
+// 读回校验（FB: crc 从存储读回比对）支持的介质：
+// SD / eMMC / NVMe 写整卡 wic，比 wic；QSPI 只写启动文件，比启动文件本身。
+// NAND / SPI NAND 暂不支持：nandbcb / fspinand 不是原样写，逐字节比会误报。
 inline bool mediaSupportsCrcVerify(const QString& media)
 {
     const QString key = media.toLower();
-    return key == QLatin1String("sd") || key == QLatin1String("emmc");
+    return key == QLatin1String("sd") || key == QLatin1String("emmc")
+        || key == QLatin1String("nvme") || key == QLatin1String("qspi");
+}
+
+// 读回校验比谁：整卡烧录的（SD / eMMC / NVMe）比 wic；QSPI 比启动文件。
+inline bool mediaVerifyUsesImage(const QString& media)
+{
+    return mediaNeedsImage(media);
+}
+
+// 读回校验起始偏移：SD / eMMC 跳过前 8MB（sd_all / emmc_all 把启动文件覆盖进前 8MB）；
+// NVMe / QSPI 从 0 比。
+inline quint64 mediaVerifySkipBytes(const QString& media)
+{
+    const QString key = media.toLower();
+    return key == QLatin1String("sd") || key == QLatin1String("emmc") ? 0x800000 : 0;
 }
 
 // FAT 分区文件写入（uuu 内置脚本 fat_write）只适用于带 FAT 的块设备（SD / eMMC）。

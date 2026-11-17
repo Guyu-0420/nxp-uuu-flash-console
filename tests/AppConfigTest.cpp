@@ -100,13 +100,19 @@ void AppConfigTest::mediaScripts()
     QCOMPARE(mediaDisplayName(QStringLiteral("nand")), QStringLiteral("NAND"));
     QCOMPARE(mediaDisplayName(QStringLiteral("qspi")), QStringLiteral("QSPI NOR"));
 
-    // 读回校验（FB: crc 读存储）只支持 mmc 块设备（SD / eMMC）。
+    // 读回校验（FB: crc 读存储）：SD / eMMC / NVMe 比 wic，QSPI 比启动文件；NAND / SPI NAND 不支持。
     QVERIFY(mediaSupportsCrcVerify(QStringLiteral("sd")));
     QVERIFY(mediaSupportsCrcVerify(QStringLiteral("emmc")));
-    QVERIFY(!mediaSupportsCrcVerify(QStringLiteral("nvme")));
+    QVERIFY(mediaSupportsCrcVerify(QStringLiteral("nvme")));
     QVERIFY(!mediaSupportsCrcVerify(QStringLiteral("nand")));
-    QVERIFY(!mediaSupportsCrcVerify(QStringLiteral("qspi")));
+    QVERIFY(mediaSupportsCrcVerify(QStringLiteral("qspi")));
     QVERIFY(!mediaSupportsCrcVerify(QStringLiteral("spi_nand")));
+    QVERIFY(mediaVerifyUsesImage(QStringLiteral("sd")));
+    QVERIFY(mediaVerifyUsesImage(QStringLiteral("nvme")));
+    QVERIFY(!mediaVerifyUsesImage(QStringLiteral("qspi")));
+    QCOMPARE(mediaVerifySkipBytes(QStringLiteral("sd")), quint64(0x800000));
+    QCOMPARE(mediaVerifySkipBytes(QStringLiteral("nvme")), quint64(0));
+    QCOMPARE(mediaVerifySkipBytes(QStringLiteral("qspi")), quint64(0));
 }
 
 void AppConfigTest::scriptNamesDeduped()

@@ -44,12 +44,14 @@ QVector<BoardProfile> defaultBoards()
 {
     QVector<BoardProfile> boards;
     const auto add = [&boards](const QString& id, const QString& name,
-                               const QString& bootloader, const QStringList& media) {
+                               const QString& bootloader, const QStringList& media,
+                               const QStringList& onboard = {}) {
         BoardProfile board;
         board.id = id;
         board.name = name;
         board.bootloader = bootloader;
         board.media = media;
+        board.onboard = onboard;
         boards.push_back(board);
     };
     add(QStringLiteral("frdm-imx95-pro"), QStringLiteral("FRDM i.MX 95 PRO（19x19，LPDDR5）"),
@@ -152,6 +154,13 @@ void AppConfig::setDataDir(const QString& dir)
 int AppConfig::timeoutSeconds() const { return m_timeoutSeconds; }
 bool AppConfig::resetAfterFlash() const { return m_resetAfterFlash; }
 bool AppConfig::verifyAfterFlash() const { return m_verifyAfterFlash; }
+void AppConfig::setVerifyAfterFlash(bool on)
+{
+    if (m_verifyAfterFlash == on)
+        return;
+    m_verifyAfterFlash = on;
+    saveGlobal();
+}
 QString AppConfig::language() const { return m_language; }
 bool AppConfig::chipConfigValid() const { return m_chipConfigValid; }
 bool AppConfig::apiEnabled() const { return m_apiEnabled; }
@@ -284,6 +293,8 @@ void AppConfig::writeDefaultChip()
         settings.setValue(prefix + QStringLiteral("name"), boards.at(i).name);
         settings.setValue(prefix + QStringLiteral("bootloader"), boards.at(i).bootloader);
         settings.setValue(prefix + QStringLiteral("media"), boards.at(i).media);
+        if (!boards.at(i).onboard.isEmpty())
+            settings.setValue(prefix + QStringLiteral("onboard"), boards.at(i).onboard);
     }
     settings.sync();
 }
@@ -337,21 +348,28 @@ void AppConfig::loadChips()
             board.id = settings.value(prefix + QStringLiteral("id")).toString();
             board.name = settings.value(prefix + QStringLiteral("name")).toString();
             board.bootloader = settings.value(prefix + QStringLiteral("bootloader")).toString();
-            // b*.media：本板型支持的介质，逗号分隔；留空则用芯片级 media。
+            // b*.media（可烧录，uuu 能写入）/ b*.onboard（板载，硬件存在性）：
+            // 逗号分隔；留空则 media 回落芯片级、onboard 为空。
             // QSettings 对含逗号的值有两种读法：列表（sd, emmc）或带引号的整串（"sd,emmc"），
             // 所以拿到列表后还要再看一眼是不是「一整串带逗号」。
-            const QVariant mediaValue = settings.value(prefix + QStringLiteral("media"));
-            QStringList mediaList = mediaValue.toStringList();
-            if (mediaList.size() <= 1) {
-                const QString text = mediaList.isEmpty() ? mediaValue.toString() : mediaList.first();
-                if (text.contains(QLatin1Char(',')))
-                    mediaList = text.split(QLatin1Char(','), Qt::SkipEmptyParts);
-            }
-            for (const QString& m : mediaList) {
-                const QString key = m.trimmed().toLower();
-                if (!key.isEmpty())
-                    board.media << key;
-            }
+            const auto readList = [&settings, &prefix](const QString& key) {
+                const QVariant value = settings.value(prefix + key);
+                QStringList list = value.toStringList();
+                if (list.size() <= 1) {
+                    const QString text = list.isEmpty() ? value.toString() : list.first();
+                    if (text.contains(QLatin1Char(',')))
+                        list = text.split(QLatin1Char(','), Qt::SkipEmptyParts);
+                }
+                QStringList out;
+                for (const QString& item : list) {
+                    const QString trimmed = item.trimmed().toLower();
+                    if (!trimmed.isEmpty() && !out.contains(trimmed))
+                        out << trimmed;
+                }
+                return out;
+            };
+            board.media = readList(QStringLiteral("media"));
+            board.onboard = readList(QStringLiteral("onboard"));
             // Bootloader 名字允许留空：官方包里的 imx-boot* 文件名随版本变化，
             // 留空时由「从官方 zip 提取」在解包后列出候选让操作员选。
             if (!board.id.isEmpty() && !board.name.isEmpty())

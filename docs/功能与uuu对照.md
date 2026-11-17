@@ -90,14 +90,18 @@ uuu -m <usbPath> -t <秒> -T <秒> -b <脚本> <启动文件> [系统镜像]
 
 ### 3.5 读回校验
 
-仅 SD、eMMC。设备须在 Fastboot。程序每次写脚本到数据目录 `scripts/verify_<介质>.lst`。
+SD、eMMC、NVMe、QSPI。设备须在 Fastboot。程序每次写脚本到数据目录 `scripts/verify_<介质>.lst`。
 
 ```text
 uuu -t <秒> -b <数据目录>/scripts/verify_sd.lst <系统镜像>
 uuu -t <秒> -b <数据目录>/scripts/verify_emmc.lst <系统镜像>
+uuu -t <秒> -b <数据目录>/scripts/verify_nvme.lst <系统镜像>
+uuu -t <秒> -b <数据目录>/scripts/verify_qspi.lst <启动文件>
 ```
 
-`verify_sd.lst` 使用 `${sd_dev}`，`verify_emmc.lst` 使用 `${emmc_dev}`。正文：
+整卡烧录的（SD / eMMC / NVMe）比 wic 系统镜像；QSPI 只写启动文件，比启动文件本身。
+
+SD / eMMC 正文（`verify_sd.lst` 用 `${sd_dev}`，`verify_emmc.lst` 用 `${emmc_dev}`）：
 
 ```text
 uuu_version 1.5.243
@@ -111,7 +115,30 @@ FB: done
 
 `-seek` / `-skip` 的 `0x800000` 是跳过前 8MB。原因：`sd_all` 写完整卡后又把启动文件写进前 8MB，这一段与 wic 原文件不一致。
 
-代码：`TaskManager::verifyCrc` → `UUUAdapter::runUtility`。
+NVMe 从 0 比，`nvme read` 按 512 字节块：
+
+```text
+uuu_version 1.5.243
+# @_image                | wic image to verify (read back and compare CRC32)
+FB: ucmd pci
+FB: ucmd nvme scan
+FB: crc -f _image -format "nvme read $loadaddr" -blksz 512
+FB: done
+```
+
+QSPI 从 0 比启动文件，`sf read` 按字节：
+
+```text
+uuu_version 1.5.243
+# @_image                | flexspi bootloader to verify (read back and compare CRC32)
+FB: ucmd sf probe
+FB: crc -f _image -format "sf read $loadaddr" -blksz 1
+FB: done
+```
+
+NAND / SPI NAND 暂不支持读回校验：`nandbcb` / `fspinand` 不是原样写入，逐字节比会误报。
+
+代码：`TaskManager::verifyCrc` → `VerifyScript::body` → `UUUAdapter::runUtility`。
 
 ### 3.6 重启设备
 

@@ -10,8 +10,10 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QRegularExpression>
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
@@ -128,15 +130,7 @@ MainWindow::MainWindow(QWidget* parent)
         if (!m_task.id.isEmpty())
             m_tasks.setBootChecked(m_task.id, checked);
     });
-    connect(m_verifyBtn, &QPushButton::clicked, this, [this] {
-        FlashRequest request;
-        request.bootloaderPath = m_bootEdit->text();
-        request.linuxImagePath = m_linuxEdit->text();
-        request.media = m_mediaBox ? m_mediaBox->currentData().toString()
-                                  : QStringLiteral("sd");
-        m_utilityResult->clear();
-        m_tasks.verifyCrc(request);
-    });
+    connect(m_verifyBtn, &QPushButton::clicked, this, &MainWindow::startVerify);
     connect(m_resetBtn, &QPushButton::clicked, this, [this] {
         m_utilityResult->clear();
         m_tasks.resetDevice();
@@ -397,6 +391,14 @@ void MainWindow::buildUi()
     configForm->addRow(QStringLiteral("镜像包"), zipRow);
     configForm->addRow(QStringLiteral("启动文件"), bootWrap);
     configForm->addRow(QStringLiteral("系统镜像"), linuxWrap);
+    m_autoVerify = new QCheckBox(QStringLiteral("烧录成功后自动读回校验（CRC）"));
+    m_autoVerify->setToolTip(QStringLiteral(
+        "勾选后，整批烧录成功时自动读回校验；NAND / SPI NAND 不支持，会自动跳过。"));
+    m_autoVerify->setChecked(m_tasks.config().verifyAfterFlash());
+    connect(m_autoVerify, &QCheckBox::toggled, this, [this](bool checked) {
+        m_tasks.config().setVerifyAfterFlash(checked);
+    });
+    configForm->addRow(QStringLiteral("烧录后"), m_autoVerify);
     configForm->addRow(QString(), m_versionHint);
 
     auto fatBox = new QGroupBox(QStringLiteral("FAT 写入（可选）"));
@@ -692,10 +694,10 @@ void MainWindow::showGuide(int index)
          0, "打开烧录"},
         {"读回校验",
          "适用\n"
-         "SD、eMMC。设备停在 Fastboot，且系统镜像为刚写入的 wic。\n\n"
+         "SD、eMMC、NVMe（比整卡 wic）；QSPI（比启动文件）。设备停在 Fastboot。\n\n"
          "行为\n"
-         "从存储读回，与镜像逐段比对 CRC32。跳过前 8MB 启动区。\n"
-         "NAND、QSPI NOR、SPI NAND、NVMe 无此操作。\n\n"
+         "从存储读回，与文件逐段比对 CRC32。SD / eMMC 跳过前 8MB 启动区（启动文件覆盖过）。\n"
+         "NAND、SPI NAND 无此操作（布局不是原样写）。\n\n"
          "操作\n"
          "在「烧录」页的「烧录任务」里执行「读回校验（CRC）」。",
          0, "打开烧录"},
@@ -750,6 +752,8 @@ void MainWindow::loadSettings()
     AppConfig& config = m_tasks.config();
     m_bootEdit->setText(config.bootloaderPath());
     m_linuxEdit->setText(config.linuxImagePath());
+    if (m_autoVerify)
+        m_autoVerify->setChecked(config.verifyAfterFlash());
 }
 
 void MainWindow::saveFiles()
@@ -818,6 +822,34 @@ void MainWindow::startFlash()
 QString MainWindow::currentMedia() const
 {
     return m_mediaBox ? m_mediaBox->currentData().toString() : QStringLiteral("sd");
+}
+
+// 「读回校验（CRC）」：整卡烧录的比 wic，QSPI 比启动文件；要求板子停在 Fastboot。
+void MainWindow::startVerify()
+{
+    const QString media = currentMedia();
+    if (!mediaSupportsCrcVerify(media))
+        return;
+    const QString target = mediaVerifyUsesImage(media) ? m_linuxEdit->text()
+                                                      : m_bootEdit->text();
+    if (target.isEmpty() || !QFileInfo::exists(target))
+        return;
+    FlashRequest request;
+    request.bootloaderPath = m_bootEdit->text();
+    request.linuxImagePath = m_linuxEdit->text();
+    request.media = media;
+    m_utilityResult->clear();
+    m_tasks.verifyCrc(request);
+}
+
+// 整批烧录成功后，按勾选自动读回校验。
+void MainWindow::maybeAutoVerify()
+{
+    if (!m_autoVerify || !m_autoVerify->isChecked())
+        return;
+    if (m_task.state != TaskState::Succeeded)
+        return;
+    startVerify();
 }
 
 // 「脚本」下拉：选中内置脚本名，或「自定义脚本文件…」选一个 .lst。
@@ -1116,6 +1148,11 @@ void MainWindow::pickLocalFile(bool bootloader)
 
 void MainWindow::applyLocalFile(const QString& path)
 {
+    if (QFileInfo(path).isDir()) {
+        applyLocalDir(path);
+        return;
+    }
+
     if (path.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {
         runZipExtract(path);
         return;
@@ -1154,6 +1191,72 @@ void MainWindow::applyLocalFile(const QString& path)
 
     m_bootEdit->setText(path);
     m_log->appendPlainText(QStringLiteral("已填入 Bootloader：%1").arg(path));
+    updateUi();
+}
+
+// 文件夹：不解压，直接在目录里按 cfg 的 [image] 规则匹配 Bootloader 与整盘镜像。
+void MainWindow::applyLocalDir(const QString& dirPath)
+{
+    const ChipConfig chip = activeChipConfig();
+    QDir dir(dirPath);
+    if (!dir.exists()) {
+        QMessageBox::warning(this, QStringLiteral("选择镜像包"),
+                             QStringLiteral("文件夹不存在：%1").arg(dirPath));
+        return;
+    }
+
+    // 递归找匹配的文件（镜像包通常有子目录），按名字排序取第一个。
+    const auto find = [&dir](const QString& filter, const QString& fallbackSuffixes) {
+        const QStringList patterns =
+            filter.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        const QStringList files = dir.entryList(QDir::Files | QDir::NoDotAndDotDot);
+        QStringList all;
+        for (const QString& name : files)
+            all << dir.filePath(name);
+        // 再递归子目录（一层足够覆盖官方包结构）
+        const QStringList subdirs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString& sub : subdirs) {
+            QDir sd(dir.filePath(sub));
+            for (const QString& name : sd.entryList(QDir::Files | QDir::NoDotAndDotDot))
+                all << sd.filePath(name);
+        }
+        for (const QString& path : all) {
+            const QString name = QFileInfo(path).fileName();
+            for (const QString& pattern : patterns) {
+                const QRegularExpression re(
+                    QRegularExpression::wildcardToRegularExpression(pattern),
+                    QRegularExpression::CaseInsensitiveOption);
+                if (re.match(name).hasMatch())
+                    return path;
+            }
+        }
+        Q_UNUSED(fallbackSuffixes);
+        return QString();
+    };
+
+    const QString boot = find(chip.bootloaderFilter, QStringLiteral(".bin"));
+    const QString image = find(chip.linuxFilter, QStringLiteral(".wic"));
+
+    QStringList notes;
+    if (!boot.isEmpty()) {
+        m_bootEdit->setText(boot);
+        notes << QStringLiteral("启动文件：%1").arg(QFileInfo(boot).fileName());
+    }
+    if (!image.isEmpty()) {
+        m_linuxEdit->setText(image);
+        notes << QStringLiteral("系统镜像：%1").arg(QFileInfo(image).fileName());
+    }
+
+    if (boot.isEmpty() && image.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("选择镜像包"),
+            QStringLiteral("这个文件夹里没有匹配的启动文件或系统镜像。\n"
+                           "启动文件需匹配：%1\n系统镜像需匹配：%2")
+                .arg(chip.bootloaderFilter, chip.linuxFilter));
+        return;
+    }
+
+    m_log->appendPlainText(QStringLiteral("已从文件夹匹配：%1\n%2")
+                               .arg(QDir::toNativeSeparators(dirPath), notes.join(QStringLiteral("；"))));
     updateUi();
 }
 
@@ -1739,14 +1842,14 @@ void MainWindow::updateBoards()
 void MainWindow::chooseZip()
 {
     if (m_extractor.isRunning()) {
-        QMessageBox::information(this, QStringLiteral("从官方 zip 提取"),
+        QMessageBox::information(this, QStringLiteral("选择镜像包"),
                                   QStringLiteral("正在解包，请稍候。"));
         return;
     }
 
     const BoardProfile board = activeBoard();
     if (board.id.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("从官方 zip 提取"),
+        QMessageBox::warning(this, QStringLiteral("选择镜像包"),
                              QStringLiteral("配置里没有板型列表，无法自动挑选文件。"));
         return;
     }
@@ -1755,12 +1858,25 @@ void MainWindow::chooseZip()
     QString dir = m_tasks.config().lastDir();
     if (!downloads.isEmpty() && QFileInfo::exists(downloads))
         dir = downloads;
-    const QStringList zips = downloadedZips();
-    const QString zipPath = pickImageFileDialog(QStringLiteral("选择官方镜像包"), dir,
-                                               QStringLiteral("官方镜像包 (*.zip)"),
-                                               zips.isEmpty() ? QString() : zips.first());
-    if (!zipPath.isEmpty())
-        runZipExtract(zipPath);
+
+    // 选择镜像包：官方 zip（解压自动挑两个文件）/ 单个文件 / 文件夹（后两者不解压，直接匹配）。
+    QFileDialog dialog(this, QStringLiteral("选择镜像包 / 文件 / 文件夹"), dir);
+    dialog.setFileMode(QFileDialog::ExistingFiles);
+    dialog.setOption(QFileDialog::ShowDirsOnly, false);
+    dialog.setNameFilter(QStringLiteral("镜像包或文件 (*.zip *.wic *.wic.zst *.bin *.img);;所有文件 (*)"));
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QStringList picked = dialog.selectedFiles();
+    if (picked.isEmpty())
+        return;
+    const QString path = picked.first();
+    const QFileInfo info(path);
+
+    if (info.isDir()) {
+        applyLocalDir(path);   // 文件夹：按名字匹配里面的文件，不解压
+        return;
+    }
+    applyLocalFile(path);      // zip 走解压；wic/bin 直接填入
 }
 
 void MainWindow::runZipExtract(const QString& zipPath)
@@ -1997,7 +2113,11 @@ void MainWindow::onTask(const TaskRecord& task)
         updateResult(task);
         m_progress->setValue(task.state == TaskState::Idle ? 0 : task.percent);
     }
+    const bool flashJustFinished = m_wasFlashing && !busy;
+    m_wasFlashing = busy;
     updateUi();
+    if (flashJustFinished && !m_tasks.isQuitting())
+        maybeAutoVerify();
     if (m_tasks.isQuitting() && !m_tasks.isFlashing())
         close();
 }
@@ -2013,9 +2133,12 @@ void MainWindow::onUtility(const QString& title, bool ok, const QString& message
     if (ok) {
         m_utilityResult->setStyleSheet(QStringLiteral("color:#067647;font-weight:400;"));
         if (title == QStringLiteral("读回校验")) {
+            const QString media = currentMedia();
             m_utilityResult->setText(
-                QStringLiteral("读回校验成功：卡上 8MB 之后的内容与文件一致（uuu 逐段比对 CRC32，退出码 0）。\n"
-                               "前 8MB 是启动区：单独烧的 Bootloader，不在比对范围内。"));
+                mediaVerifySkipBytes(media) > 0
+                    ? QStringLiteral("读回校验成功：卡上 8MB 之后的内容与文件一致（uuu 逐段比对 CRC32，退出码 0）。\n"
+                                     "前 8MB 是启动区：单独烧的 Bootloader，不在比对范围内。")
+                    : QStringLiteral("读回校验成功：卡上内容与文件一致（uuu 逐段比对 CRC32，退出码 0）。"));
         } else {
             m_utilityResult->setText(
                 QStringLiteral("重启设备成功：uuu 输出 %1，板子会重新启动。")
@@ -2483,9 +2606,14 @@ void MainWindow::updateUi()
         button->style()->unpolish(button);
         button->style()->polish(button);
     }
+    // 读回校验比的文件：整卡烧录的比 wic，QSPI 比启动文件。
+    const QString verifyTarget = mediaVerifyUsesImage(media) ? m_linuxEdit->text()
+                                                            : m_bootEdit->text();
     m_verifyBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
                             && mediaSupportsCrcVerify(media)
-                            && QFileInfo::exists(m_linuxEdit->text()));
+                            && QFileInfo::exists(verifyTarget));
+    if (m_autoVerify)
+        m_autoVerify->setEnabled(!flashing && !utilityRunning);
     m_resetBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning);
 
     if (m_fatReadBtn) {

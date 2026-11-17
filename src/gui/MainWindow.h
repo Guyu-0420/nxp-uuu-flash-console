@@ -40,6 +40,8 @@ private:
     void detect();
     void startFlash();
     bool confirmMixedChips();
+    void startVerify();
+    void maybeAutoVerify();
     void onFatFileChosen(const QString& path);
     void onFatWriteClicked();
     void refreshFatPartitions();
@@ -72,6 +74,7 @@ private:
     QString findFileByName(const QString& name);
     void pickLocalFile(bool bootloader);
     void applyLocalFile(const QString& path);
+    void applyLocalDir(const QString& dirPath);
     void runZipExtract(const QString& zipPath);
     void updateBoards();
     void onExtractFinished(bool ok, const QString& message);
@@ -94,6 +97,7 @@ private:
     FlashApiServer* m_api = nullptr;
     TaskRecord m_task;
     bool m_holdResult = false;
+    bool m_wasFlashing = false;
 
     QLabel* m_banner = nullptr;
     QLabel* m_dot = nullptr;
@@ -144,6 +148,7 @@ private:
     QLabel* m_result = nullptr;
     QLabel* m_sdInfo = nullptr;
     QCheckBox* m_bootCheck = nullptr;
+    QCheckBox* m_autoVerify = nullptr;
     QPushButton* m_verifyBtn = nullptr;
     QPushButton* m_resetBtn = nullptr;
     QLabel* m_utilityResult = nullptr;
