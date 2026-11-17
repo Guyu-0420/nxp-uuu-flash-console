@@ -86,7 +86,7 @@ uuu -m <usbPath> -t <秒> -T <秒> -b <脚本> <启动文件> [系统镜像]
 
 ### 3.4 启动镜像
 
-不调用 uuu。`BspExtractor` 用系统 `unzip` 从官方 zip 抽出启动文件和系统镜像。版本不一致时界面禁止烧录。
+不调用 uuu。`BspExtractor` 从官方 zip 抽出启动文件和系统镜像。挑文件按芯片 cfg 的 `[image] bootloader=` / `linux=` 规则（空格分隔的 glob）；规则为空时回退内置启发式（`src/task/BspPackage.cpp`）。版本不一致时界面禁止烧录。
 
 ### 3.5 读回校验
 

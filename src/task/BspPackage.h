@@ -27,11 +27,13 @@ bool selectImages(const QVector<BspZipEntry>& entries, const QString& bootloader
 
 // 列出 zip 里所有可作 Bootloader 的顶层条目（imx-boot*），按名字排序。
 // 供界面在 cfg 名字对不上、或有多个候选时让工人自己选/搜索。
-QStringList bootloaderCandidates(const QVector<BspZipEntry>& entries);
+QStringList bootloaderCandidates(const QVector<BspZipEntry>& entries,
+                                           const QString& filter = QString());
 
 // 列出 zip 里所有可作整盘镜像的顶层条目（*.wic / *.wic.zst / *.img / *.img.zst），按名字排序。
 // 供界面在包里有多份镜像变体时让工人自己选/搜索。
-QStringList imageCandidates(const QVector<BspZipEntry>& entries);
+QStringList imageCandidates(const QVector<BspZipEntry>& entries,
+                                        const QString& filter = QString());
 
 // 解包工具路径：Windows 用系统自带 tar.exe，其他平台从 PATH 找 tar。
 QString extractToolPath();

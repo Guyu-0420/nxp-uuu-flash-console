@@ -59,6 +59,20 @@ bool isImageName(const QString& name)
         || lower.endsWith(QLatin1String(".img.zst"));
 }
 
+// 按 cfg 的 [image] 规则（空格分隔的 glob，大小写不敏感）匹配文件名。
+bool matchesFilter(const QString& name, const QString& filter)
+{
+    const QStringList patterns =
+        filter.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    for (const QString& pattern : patterns) {
+        const QRegularExpression re(QRegularExpression::wildcardToRegularExpression(pattern),
+                                   QRegularExpression::CaseInsensitiveOption);
+        if (re.match(name).hasMatch())
+            return true;
+    }
+    return false;
+}
+
 int findEndSignature(const QByteArray& tail)
 {
     for (int i = tail.size() - 22; i >= 0; --i) {
@@ -243,26 +257,32 @@ bool BspPackage::selectImages(const QVector<BspZipEntry>& entries, const QString
     return true;
 }
 
-QStringList BspPackage::bootloaderCandidates(const QVector<BspZipEntry>& entries)
+QStringList BspPackage::bootloaderCandidates(const QVector<BspZipEntry>& entries,
+                                            const QString& filter)
 {
     QStringList result;
     for (const BspZipEntry& entry : entries) {
         if (entry.name.contains(QLatin1Char('/')))
             continue;
-        if (isBootloaderName(entry.name))
+        const bool match = filter.isEmpty() ? isBootloaderName(entry.name)
+                                          : matchesFilter(entry.name, filter);
+        if (match)
             result << entry.name;
     }
     result.sort(Qt::CaseInsensitive);
     return result;
 }
 
-QStringList BspPackage::imageCandidates(const QVector<BspZipEntry>& entries)
+QStringList BspPackage::imageCandidates(const QVector<BspZipEntry>& entries,
+                                       const QString& filter)
 {
     QStringList result;
     for (const BspZipEntry& entry : entries) {
         if (entry.name.contains(QLatin1Char('/')))
             continue;
-        if (isImageName(entry.name))
+        const bool match = filter.isEmpty() ? isImageName(entry.name)
+                                          : matchesFilter(entry.name, filter);
+        if (match)
             result << entry.name;
     }
     result.sort(Qt::CaseInsensitive);

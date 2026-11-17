@@ -1328,6 +1328,7 @@ QStringList MainWindow::downloadedZips()
     QStringList result;
     const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     const BoardProfile board = activeBoard();
+    const ChipConfig chip = activeChipConfig();
     if (downloads.isEmpty() || board.id.isEmpty())
         return result;
     QDir dir(downloads);
@@ -1340,11 +1341,12 @@ QStringList MainWindow::downloadedZips()
         QString error;
         if (!BspPackage::readEntries(path, &entries, &error))
             continue;
-        const QStringList candidates = BspPackage::bootloaderCandidates(entries);
+        const QStringList candidates =
+            BspPackage::bootloaderCandidates(entries, chip.bootloaderFilter);
         if (candidates.isEmpty())
             continue;
         // 有可识别的 Bootloader 和整盘镜像才算可用的镜像包。
-        if (BspPackage::imageCandidates(entries).isEmpty())
+        if (BspPackage::imageCandidates(entries, chip.linuxFilter).isEmpty())
             continue;
         result << path;
     }
@@ -1784,13 +1786,16 @@ void MainWindow::runZipExtract(const QString& zipPath)
 
     QString bootName;
     QString wicName;
-    const QStringList bootCandidates = BspPackage::bootloaderCandidates(entries);
+    const ChipConfig chip = activeChipConfig();
+    const QStringList bootCandidates =
+        BspPackage::bootloaderCandidates(entries, chip.bootloaderFilter);
     if (bootCandidates.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("从官方 zip 提取"),
             QStringLiteral("镜像包里没有可识别的 Bootloader（imx-boot* / *flash*.bin）。\n当前板型：%1").arg(board.name));
         return;
     }
-    const QStringList imageOptions = BspPackage::imageCandidates(entries);
+    const QStringList imageOptions =
+        BspPackage::imageCandidates(entries, chip.linuxFilter);
     if (imageOptions.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("从官方 zip 提取"),
             QStringLiteral("镜像包里没有可识别的整盘镜像（*.wic / *.wic.zst / *.img）。\n当前板型：%1").arg(board.name));

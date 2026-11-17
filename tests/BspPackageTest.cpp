@@ -116,6 +116,7 @@ private slots:
     void picksNamedImageVariant();
     void listsImageCandidates();
     void recognizesFlashBinBootloader();
+    void filtersCandidatesByConfig();
 };
 
 void BspPackageTest::infersVersionFromZipName()
@@ -283,6 +284,41 @@ void BspPackageTest::recognizesFlashBinBootloader()
     QCOMPARE(boots.size(), 2);
     QVERIFY(boots.contains(QStringLiteral("flash.bin")));
     QVERIFY(boots.contains(QStringLiteral("myboard-flash.bin")));
+}
+
+void BspPackageTest::filtersCandidatesByConfig()
+{
+    QVector<BspZipEntry> entries;
+    const QStringList names = {
+        QStringLiteral("imx-boot-imx95evk-sd.bin-flash_a55"),
+        QStringLiteral("flash.bin"),
+        QStringLiteral("imx-image-full-imx95evk.wic"),
+        QStringLiteral("imx-image-full-imx95evk.wic.zst"),
+        QStringLiteral("imx-image-full-imx95evk.img"),
+        QStringLiteral("readme.txt")
+    };
+    for (const QString& name : names) {
+        BspZipEntry entry;
+        entry.name = name;
+        entry.size = 4096;
+        entries.push_back(entry);
+    }
+
+    // cfg 里的 [image] 规则决定挑哪些；空则回退内置启发式。
+    const QStringList boots = BspPackage::bootloaderCandidates(
+        entries, QStringLiteral("imx-boot* *flash*.bin"));
+    QCOMPARE(boots.size(), 2);
+    QVERIFY(boots.contains(QStringLiteral("imx-boot-imx95evk-sd.bin-flash_a55")));
+    QVERIFY(boots.contains(QStringLiteral("flash.bin")));
+
+    const QStringList wicOnly =
+        BspPackage::imageCandidates(entries, QStringLiteral("*.wic"));
+    QCOMPARE(wicOnly.size(), 1);
+    QVERIFY(wicOnly.contains(QStringLiteral("imx-image-full-imx95evk.wic")));
+
+    const QStringList withZst = BspPackage::imageCandidates(
+        entries, QStringLiteral("*.wic *.wic.zst"));
+    QCOMPARE(withZst.size(), 2);
 }
 
 QTEST_MAIN(BspPackageTest)
