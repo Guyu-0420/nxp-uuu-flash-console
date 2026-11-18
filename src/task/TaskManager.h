@@ -23,6 +23,8 @@ public:
     void listFatPartitions(const QString& media);
     void writeFatFile(const QString& filePath, const QString& media,
                       const QString& devicePartition, const QString& targetName);
+    // 定制脚本烧录：uuu -t <秒> -b <脚本路径> <参数...>。
+    void flashScript(const QString& scriptPath, const QStringList& arguments);
     void cancel(const QString& taskId);
     void cancelAll();
     bool isFlashTarget(const DeviceInfo& device) const;

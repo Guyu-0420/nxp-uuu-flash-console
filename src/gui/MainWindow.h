@@ -6,6 +6,7 @@
 #include "gui/DropZone.h"
 #include "task/BspExtractor.h"
 #include "task/TaskManager.h"
+#include "uuu/ScriptPreset.h"
 
 #include <QCloseEvent>
 #include <QAction>
@@ -21,6 +22,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QCheckBox>
+#include <QFormLayout>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVector>
@@ -42,6 +44,14 @@ private:
     bool confirmMixedChips();
     void startVerify();
     void maybeAutoVerify();
+    void reloadPresets();
+    void onPresetChanged(int index);
+    void rebuildPresetParams();
+    void updatePresetPreview();
+    void flashPreset();
+    void savePresetScript();
+    QMap<QString, QString> presetValues() const;
+    QString presetDir() const;
     void onFatFileChosen(const QString& path);
     void onFatWriteClicked();
     void refreshFatPartitions();
@@ -149,6 +159,16 @@ private:
     QLabel* m_sdInfo = nullptr;
     QCheckBox* m_bootCheck = nullptr;
     QCheckBox* m_autoVerify = nullptr;
+    QWidget* m_presetTab = nullptr;
+    QComboBox* m_presetBox = nullptr;
+    QPushButton* m_presetReloadBtn = nullptr;
+    QFormLayout* m_presetParamForm = nullptr;
+    QVector<QLineEdit*> m_presetEdits;
+    QVector<ScriptPreset::Preset> m_presets;
+    QPlainTextEdit* m_presetPreview = nullptr;
+    QLabel* m_presetCommand = nullptr;
+    QPushButton* m_presetFlashBtn = nullptr;
+    QPushButton* m_presetSaveBtn = nullptr;
     QPushButton* m_verifyBtn = nullptr;
     QPushButton* m_resetBtn = nullptr;
     QLabel* m_utilityResult = nullptr;

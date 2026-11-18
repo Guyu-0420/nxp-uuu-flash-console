@@ -11,6 +11,9 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets)
 file(GLOB UVS_CHIP_CFGS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/config/*-config.cfg")
 
 # 面向用户的说明：随程序打包到 exe 同目录的 docs/，界面菜单「脚本写法说明」直接打开。
+# 随程序打包到 exe 同目录的 presets/：客户自定义脚本的示例与落点。
+file(GLOB UVS_PRESETS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/presets/*.uuu" "${CMAKE_CURRENT_SOURCE_DIR}/presets/*.lst")
+
 set(UVS_USER_DOCS
     "${CMAKE_CURRENT_SOURCE_DIR}/docs/使用手册.md"
     "${CMAKE_CURRENT_SOURCE_DIR}/docs/uuu功能说明.md"
@@ -37,6 +40,12 @@ function(uvs_copy_configs target)
             ${UVS_USER_DOCS}
             "$<TARGET_FILE_DIR:${target}>/docs"
         COMMAND_EXPAND_LISTS
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:${target}>/presets"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${UVS_PRESETS}
+            "$<TARGET_FILE_DIR:${target}>/presets"
+        COMMAND_EXPAND_LISTS
     )
 endfunction()
 
@@ -61,6 +70,8 @@ add_executable(uuu-flash-console
     src/uuu/UUUAdapter.cpp
     src/uuu/ScriptBuilder.h
     src/uuu/ScriptBuilder.cpp
+    src/uuu/ScriptPreset.h
+    src/uuu/ScriptPreset.cpp
     src/api/FlashApiServer.h
     src/api/FlashApiServer.cpp
     src/gui/AppIcon.h
@@ -217,6 +228,18 @@ if(BUILD_TESTING)
     add_test(NAME script-builder-tests COMMAND script-builder-tests)
     if(WIN32)
         uvs_copy_runtime_dlls(script-builder-tests)
+    endif()
+
+    add_executable(script-preset-tests
+        tests/ScriptPresetTest.cpp
+        src/uuu/ScriptPreset.h
+        src/uuu/ScriptPreset.cpp
+    )
+    target_include_directories(script-preset-tests PRIVATE src)
+    target_link_libraries(script-preset-tests PRIVATE Qt6::Test)
+    add_test(NAME script-preset-tests COMMAND script-preset-tests)
+    if(WIN32)
+        uvs_copy_runtime_dlls(script-preset-tests)
     endif()
 
     add_executable(verify-script-tests

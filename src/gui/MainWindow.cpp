@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QFileInfo>
 #include <QFont>
@@ -138,6 +139,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(&m_tasks, &TaskManager::partitionsChanged, this, [this] { onPartitionsChanged(); });
 
 
+    reloadPresets();
     updateStages(TaskStage::WaitDevice, TaskState::Idle);
     updateResult(m_task);
     updateUi();
@@ -567,6 +569,73 @@ void MainWindow::buildUi()
     m_flashTab = flashTab;
     m_tabs->addTab(flashTab, QStringLiteral("烧录"));
 
+    // 定制脚本：预设（uuu 内置 + presets/*.uuu）→ 参数（可选 / 不可选）→ 脚本预览 → 直接烧录。
+    m_presetTab = new QWidget;
+    auto presetLayout = new QHBoxLayout(m_presetTab);
+    presetLayout->setContentsMargins(0, 8, 0, 0);
+    presetLayout->setSpacing(10);
+
+    auto presetLeft = new QWidget;
+    auto presetLeftLayout = new QVBoxLayout(presetLeft);
+    presetLeftLayout->setContentsMargins(0, 0, 0, 0);
+    presetLeftLayout->setSpacing(8);
+
+    auto presetRow = new QHBoxLayout;
+    presetRow->setSpacing(8);
+    presetRow->addWidget(new QLabel(QStringLiteral("预设")));
+    m_presetBox = new QComboBox;
+    m_presetBox->setToolTip(QStringLiteral(
+        "uuu 内置脚本（用 uuu -bshow 取正文），加程序目录 presets/ 下的 .uuu。"));
+    presetRow->addWidget(m_presetBox, 1);
+    m_presetReloadBtn = new QPushButton(QStringLiteral("刷新"));
+    presetRow->addWidget(m_presetReloadBtn);
+    presetLeftLayout->addLayout(presetRow);
+
+    auto presetParamBox = new QGroupBox(QStringLiteral("参数"));
+    presetParamBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_presetParamForm = new QFormLayout(presetParamBox);
+    m_presetParamForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_presetParamForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    presetLeftLayout->addWidget(presetParamBox, 1);
+
+    auto presetHint = new QLabel(QStringLiteral(
+        "没有 [默认值] 的是可选（点「选择…」）；"
+        "有 [默认值] 的灰显，脚本里带默认值，不传参。"));
+    presetHint->setWordWrap(true);
+    presetHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+    presetLeftLayout->addWidget(presetHint);
+
+    auto presetActions = new QHBoxLayout;
+    m_presetFlashBtn = new QPushButton(QStringLiteral("用生成的脚本烧录"));
+    m_presetFlashBtn->setObjectName(QStringLiteral("startButton"));
+    m_presetFlashBtn->setMinimumHeight(40);
+    m_presetSaveBtn = new QPushButton(QStringLiteral("保存脚本…"));
+    presetActions->addWidget(m_presetFlashBtn, 1);
+    presetActions->addWidget(m_presetSaveBtn);
+    presetLeftLayout->addLayout(presetActions);
+    presetLayout->addWidget(presetLeft, 1);
+
+    auto previewBox = new QGroupBox(QStringLiteral("脚本预览"));
+    previewBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    auto previewLayout = new QVBoxLayout(previewBox);
+    m_presetPreview = new QPlainTextEdit;
+    m_presetPreview->setReadOnly(true);
+    m_presetPreview->setStyleSheet(
+        QStringLiteral("font-family:Menlo,Consolas,monospace;font-size:13px;"));
+    previewLayout->addWidget(m_presetPreview, 1);
+    m_presetCommand = new QLabel;
+    m_presetCommand->setWordWrap(true);
+    m_presetCommand->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+    previewLayout->addWidget(m_presetCommand);
+    presetLayout->addWidget(previewBox, 1);
+
+    connect(m_presetBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onPresetChanged);
+    connect(m_presetReloadBtn, &QPushButton::clicked, this, &MainWindow::reloadPresets);
+    connect(m_presetFlashBtn, &QPushButton::clicked, this, &MainWindow::flashPreset);
+    connect(m_presetSaveBtn, &QPushButton::clicked, this, &MainWindow::savePresetScript);
+    m_tabs->addTab(m_presetTab, QStringLiteral("定制脚本"));
+
     m_guideTab = new QWidget;
     auto guideLayout = new QHBoxLayout(m_guideTab);
     guideLayout->setContentsMargins(0, 8, 0, 0);
@@ -850,6 +919,248 @@ void MainWindow::maybeAutoVerify()
     if (m_task.state != TaskState::Succeeded)
         return;
     startVerify();
+}
+
+// ---- 定制脚本 ----
+
+// 本机 uuu 路径：配置覆盖 → 程序目录 → PATH（与 UUUAdapter 的查找顺序一致）。
+static QString findUuuExe(const QString& override)
+{
+    if (!override.isEmpty() && QFileInfo::exists(override))
+        return QFileInfo(override).absoluteFilePath();
+#if defined(Q_OS_WIN)
+    const QString name = QStringLiteral("uuu.exe");
+#else
+    const QString name = QStringLiteral("uuu");
+#endif
+    const QString local = QDir(QCoreApplication::applicationDirPath()).filePath(name);
+    if (QFileInfo::exists(local))
+        return local;
+    return QStandardPaths::findExecutable(name);
+}
+
+// 取 uuu 内置脚本正文（uuu -bshow <名字>，不需要板子）。从 uuu_version 开始截，去掉设备表前缀。
+static QString builtinScript(const QString& exe, const QString& name)
+{
+    if (exe.isEmpty())
+        return QString();
+    QProcess proc;
+    proc.start(exe, {QStringLiteral("-bshow"), name});
+    if (!proc.waitForFinished(5000))
+        return QString();
+    const QString text = QString::fromUtf8(proc.readAllStandardOutput());
+    const int at = text.indexOf(QStringLiteral("uuu_version"));
+    return at >= 0 ? text.mid(at) : QString();
+}
+
+// 预设目录：数据目录 presets/，客户自己丢 .uuu / .lst 进去。
+QString MainWindow::presetDir() const
+{
+    const QString dir = QDir(m_tasks.storageDir()).filePath(QStringLiteral("presets"));
+    QDir().mkpath(dir);
+    return dir;
+}
+
+// 刷新预设：uuu 内置脚本 + presets/ 目录下的 *.uuu / *.lst。
+void MainWindow::reloadPresets()
+{
+    if (!m_presetBox)
+        return;
+    const QString exe = findUuuExe(m_tasks.config().uuuPath());
+    const QStringList builtins = {
+        QStringLiteral("sd_all"), QStringLiteral("emmc_all"), QStringLiteral("nand"),
+        QStringLiteral("qspi"), QStringLiteral("spi_nand"), QStringLiteral("nvme_all"),
+        QStringLiteral("fat_write")};
+    QVector<ScriptPreset::Preset> presets;
+    for (const QString& name : builtins) {
+        const QString text = builtinScript(exe, name);
+        if (text.isEmpty())
+            continue;
+        ScriptPreset::Preset preset = ScriptPreset::parsePreset(name, text);
+        preset.title = QStringLiteral("内置：%1").arg(name);
+        presets.push_back(preset);
+    }
+    const QVector<ScriptPreset::Preset> files = ScriptPreset::loadDir(presetDir());
+    for (const ScriptPreset::Preset& preset : files)
+        presets.push_back(preset);
+    // 随程序打包的示例（exe 同目录 presets/）。
+    const QString shipped = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("presets"));
+    if (QDir(shipped).exists()) {
+        const QVector<ScriptPreset::Preset> shippedPresets = ScriptPreset::loadDir(shipped);
+        for (const ScriptPreset::Preset& preset : shippedPresets)
+            presets.push_back(preset);
+    }
+    m_presets = presets;
+
+    const QSignalBlocker blocker(m_presetBox);
+    m_presetBox->clear();
+    for (int i = 0; i < m_presets.size(); ++i)
+        m_presetBox->addItem(m_presets.at(i).title, i);
+    if (m_presetBox->count() > 0)
+        m_presetBox->setCurrentIndex(0);
+    onPresetChanged(m_presetBox->currentIndex());
+}
+
+void MainWindow::onPresetChanged(int index)
+{
+    Q_UNUSED(index);
+    rebuildPresetParams();
+    updatePresetPreview();
+}
+
+// 参数表：有默认值 → 灰显只读；无默认值 → 可填 + 「选择…」。
+void MainWindow::rebuildPresetParams()
+{
+    if (!m_presetParamForm)
+        return;
+    while (m_presetParamForm->rowCount() > 0)
+        m_presetParamForm->removeRow(0);
+    m_presetEdits.clear();
+
+    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    if (index < 0 || index >= m_presets.size())
+        return;
+    const ScriptPreset::Preset& preset = m_presets.at(index);
+
+    for (const ScriptPreset::Param& param : preset.params) {
+        auto* edit = new QLineEdit;
+        edit->setToolTip(ScriptPreset::paramSummary(param));
+        if (!param.editable) {
+            edit->setText(param.value);
+            edit->setReadOnly(true);
+            edit->setEnabled(false);
+            m_presetParamForm->addRow(param.name, edit);
+            m_presetEdits.push_back(edit);
+            continue;
+        }
+        auto* row = new QWidget;
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(6);
+        rowLayout->addWidget(edit, 1);
+        auto* browse = new QPushButton(QStringLiteral("选择…"));
+        browse->setToolTip(QStringLiteral("选择文件（也可直接输入路径）"));
+        rowLayout->addWidget(browse);
+        connect(browse, &QPushButton::clicked, this, [this, edit] {
+            const QString start = edit->text().isEmpty()
+                ? m_tasks.config().lastDir() : QFileInfo(edit->text()).absolutePath();
+            const QString path = QFileDialog::getOpenFileName(
+                this, QStringLiteral("选择文件"), start, QStringLiteral("所有文件 (*)"));
+            if (!path.isEmpty())
+                edit->setText(path);
+        });
+        connect(edit, &QLineEdit::textChanged, this, [this] {
+            updatePresetPreview();
+            updateUi();
+        });
+        m_presetParamForm->addRow(param.name, row);
+        m_presetEdits.push_back(edit);
+    }
+    if (preset.params.isEmpty()) {
+        auto* none = new QLabel(QStringLiteral("该脚本没有参数，直接烧录。"));
+        none->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+        m_presetParamForm->addRow(none);
+    }
+}
+
+// 收集当前参数值：可选参数取输入框，固定参数取默认值。
+QMap<QString, QString> MainWindow::presetValues() const
+{
+    QMap<QString, QString> values;
+    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    if (index < 0 || index >= m_presets.size())
+        return values;
+    const ScriptPreset::Preset& preset = m_presets.at(index);
+    for (int i = 0; i < preset.params.size(); ++i) {
+        const ScriptPreset::Param& param = preset.params.at(i);
+        if (!param.editable) {
+            values.insert(param.name, param.value);
+            continue;
+        }
+        const QString text = i < m_presetEdits.size()
+            ? m_presetEdits.at(i)->text().trimmed() : QString();
+        values.insert(param.name, text.isEmpty() ? param.value : text);
+    }
+    return values;
+}
+
+// 右侧预览：把用户填的值回填进脚本；下面给一行实际会跑的 uuu 命令。
+void MainWindow::updatePresetPreview()
+{
+    if (!m_presetPreview)
+        return;
+    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    if (index < 0 || index >= m_presets.size()) {
+        m_presetPreview->clear();
+        if (m_presetCommand)
+            m_presetCommand->clear();
+        return;
+    }
+    const ScriptPreset::Preset& preset = m_presets.at(index);
+    m_presetPreview->setPlainText(ScriptPreset::render(preset, presetValues()));
+    if (m_presetCommand) {
+        const QString path = QDir(QDir(m_tasks.storageDir()).filePath(QStringLiteral("scripts")))
+                                .filePath(preset.id + QStringLiteral(".lst"));
+        m_presetCommand->setText(QStringLiteral("uuu -t %1 -b %2")
+                                     .arg(m_tasks.config().timeoutSeconds())
+                                     .arg(QDir::toNativeSeparators(path)));
+    }
+}
+
+// 用生成的脚本直接烧录：落盘到数据目录 scripts/<预设>.lst，再跑 uuu -b。
+void MainWindow::flashPreset()
+{
+    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    if (index < 0 || index >= m_presets.size())
+        return;
+    const ScriptPreset::Preset& preset = m_presets.at(index);
+
+    QStringList missing;
+    for (int i = 0; i < preset.params.size(); ++i) {
+        if (preset.params.at(i).editable && i < m_presetEdits.size()
+            && m_presetEdits.at(i)->text().trimmed().isEmpty())
+            missing << preset.params.at(i).name;
+    }
+    if (!missing.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("参数未填"),
+            QStringLiteral("这些参数还没有填：%1").arg(missing.join(QStringLiteral("、"))));
+        return;
+    }
+
+    const QString scriptDir = QDir(m_tasks.storageDir()).filePath(QStringLiteral("scripts"));
+    QDir().mkpath(scriptDir);
+    const QString path = QDir(scriptDir).filePath(preset.id + QStringLiteral(".lst"));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, QStringLiteral("定制脚本"),
+            QStringLiteral("写脚本失败：%1").arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+    file.write(ScriptPreset::render(preset, presetValues()).toUtf8());
+    file.close();
+
+    m_utilityResult->clear();
+    m_tasks.flashScript(path, QStringList());
+}
+
+// 「保存脚本…」：把生成的脚本另存到别处。
+void MainWindow::savePresetScript()
+{
+    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    if (index < 0 || index >= m_presets.size())
+        return;
+    const ScriptPreset::Preset& preset = m_presets.at(index);
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("保存脚本"),
+        QDir(m_tasks.config().lastDir()).filePath(preset.id + QStringLiteral(".lst")),
+        QStringLiteral("uuu 脚本 (*.lst *.uuu)"));
+    if (path.isEmpty())
+        return;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    file.write(ScriptPreset::render(preset, presetValues()).toUtf8());
+    m_log->appendPlainText(QStringLiteral("已保存脚本：%1").arg(QDir::toNativeSeparators(path)));
 }
 
 // 「脚本」下拉：选中内置脚本名，或「自定义脚本文件…」选一个 .lst。
@@ -1158,10 +1469,13 @@ void MainWindow::applyLocalFile(const QString& path)
         return;
     }
 
-    if (path.endsWith(QLatin1String(".wic.zst"), Qt::CaseInsensitive)) {
-        QMessageBox::warning(this, QStringLiteral("暂不支持压缩镜像"),
-            QStringLiteral("选的是压缩镜像（.wic.zst），uuu 不能直接烧录。\n"
-                           "请先解压成 .wic 文件后再选择。"));
+    // 压缩镜像（.wic.zst / .wic.zstd）：uuu 自己会流式解压，无需先解压
+    // （真机验证：uuu 手册有 `-b emmc_all bootloader rootfs.wic.zstd`，二进制含 zstd 支持）。
+    if (path.endsWith(QLatin1String(".wic.zst"), Qt::CaseInsensitive)
+        || path.endsWith(QLatin1String(".wic.zstd"), Qt::CaseInsensitive)) {
+        m_linuxEdit->setText(path);
+        m_log->appendPlainText(QStringLiteral("已填入 Linux 镜像（压缩，烧录时 uuu 自动解压）：%1").arg(path));
+        updateUi();
         return;
     }
 
@@ -2616,6 +2930,27 @@ void MainWindow::updateUi()
         m_autoVerify->setEnabled(!flashing && !utilityRunning);
     m_resetBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning);
 
+    if (m_presetFlashBtn) {
+        bool presetOk = false;
+        const int presetIndex = m_presetBox ? m_presetBox->currentIndex() : -1;
+        if (presetIndex >= 0 && presetIndex < m_presets.size()) {
+            presetOk = true;
+            const ScriptPreset::Preset& preset = m_presets.at(presetIndex);
+            for (int i = 0; i < preset.params.size(); ++i) {
+                if (preset.params.at(i).editable && i < m_presetEdits.size()
+                    && m_presetEdits.at(i)->text().trimmed().isEmpty())
+                    presetOk = false;
+            }
+        }
+        m_presetFlashBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
+                                      && !toolMissing && presetOk);
+        if (m_presetSaveBtn)
+            m_presetSaveBtn->setEnabled(presetIndex >= 0);
+        if (m_presetReloadBtn)
+            m_presetReloadBtn->setEnabled(!flashing && !extracting && !utilityRunning);
+        if (m_presetBox)
+            m_presetBox->setEnabled(!flashing && !extracting);
+    }
     if (m_fatReadBtn) {
         const bool fatOk = mediaSupportsFat(media);
         m_fatReadBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning

@@ -395,6 +395,26 @@ void TaskManager::writeFatFile(const QString& filePath, const QString& media,
                       QFileInfo(filePath).absolutePath());
 }
 
+// 定制脚本烧录：脚本已落盘，这里只跑
+// uuu -t <秒> -b <脚本> <参数...>（路径走参数，含空格也不坏）。
+void TaskManager::flashScript(const QString& scriptPath, const QStringList& arguments)
+{
+    if (isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())
+        return;
+    if (scriptPath.isEmpty() || !QFileInfo::exists(scriptPath))
+        return;
+
+    QStringList args{QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
+                    QStringLiteral("-b"), scriptPath};
+    args << arguments;
+    m_utility = true;
+    m_utilityTitle = QStringLiteral("定制脚本烧录");
+    emit activityChanged();
+    emit logLine(QString(),
+                  QStringLiteral("定制脚本烧录：uuu -b %1").arg(scriptPath));
+    m_uuu.runUtility(args, QFileInfo(scriptPath).absolutePath());
+}
+
 void TaskManager::cancel(const QString& taskId)
 {
     Job* job = m_jobs.value(taskId, nullptr);

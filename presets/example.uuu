@@ -1,0 +1,12 @@
+# 示例：bootloader + 镜像（模板，复制改名后放进 presets/）
+# 规则：# @名字 = 可选，界面弹选择框；# @名字 [默认值] = 不可选，灰显；# @名字 [另一参数] = 默认跟那个参数
+uuu_version 1.2.39
+
+# @_flash.bin           | bootloader
+# @_image [_flash.bin]   | 要烧的镜像，默认与 bootloader 相同
+
+SDP:  boot -f _flash.bin
+SDPS: boot -f _flash.bin
+FB: ucmd setenv fastboot_buffer ${loadaddr}
+FB: download -f _image
+FB: Done
