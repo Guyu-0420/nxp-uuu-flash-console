@@ -1,0 +1,34 @@
+uuu_version 1.5.165
+
+# @group 单分区更新
+# @title 单分区更新 - 仅更新内核与设备树
+# @file _flash.bin | 引导镜像文件
+# @file _kernel_image | Linux 内核镜像文件
+# @const _mmc_dev [0] | MMC 控制器总线号
+# @const _boot_part [1] | 启动分区号
+# @mode _update_dtb [no] | options: no:仅更新内核 Image, yes:同时替换 DTB 文件 | 是否同步更新 DTB
+# @file _custom_dtb | 本地 DTB 文件
+# @const _dtb_name [imx95-19x19-evk.dtb] | 目标 DTB 文件名
+
+SDP: boot -f "${_flash.bin}" -scanlimited 0x800000
+SDPS: boot -scanterm -f "${_flash.bin}" -scanlimited 0x800000
+
+SDPV: delay 1000
+SDPV: write -f "${_flash.bin}" -skipspl -scanterm -scanlimited 0x800000
+SDPV: jump -scanlimited 0x800000
+
+FB: ucmd mmc dev ${_mmc_dev}
+
+# 1. 替换启动分区中的内核 Image
+FB: download -f "${_kernel_image}"
+FB: ucmd fatwrite mmc ${_mmc_dev}:${_boot_part} ${fastboot_buffer} Image ${fastboot_bytes}
+
+# 2. 按需替换启动分区中的 DTB
+# @if _update_dtb == yes
+FB: download -f "${_custom_dtb}"
+FB: ucmd fatwrite mmc ${_mmc_dev}:${_boot_part} ${fastboot_buffer} ${_dtb_name} ${fastboot_bytes}
+FB: ucmd setenv fdtfile ${_dtb_name}
+FB: ucmd saveenv
+# @endif
+
+FB: done

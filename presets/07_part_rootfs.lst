@@ -1,0 +1,22 @@
+uuu_version 1.5.165
+
+# @draft 未真机验证
+# @group 单分区更新
+# @title 单分区更新 - 仅更新根文件系统
+# @file _flash.bin | 引导镜像文件
+# @file _rootfs_image | 根文件系统镜像
+# @const _mmc_dev [0] | MMC 控制器总线号
+# @const _rootfs_part [2] | 目标分区编号
+
+SDP: boot -f "${_flash.bin}" -scanlimited 0x800000
+SDPS: boot -scanterm -f "${_flash.bin}" -scanlimited 0x800000
+
+SDPV: delay 1000
+SDPV: write -f "${_flash.bin}" -skipspl -scanterm -scanlimited 0x800000
+SDPV: jump -scanlimited 0x800000
+
+FB: ucmd setenv fastboot_dev mmc
+FB: ucmd setenv mmcdev ${_mmc_dev}
+FB: ucmd mmc dev ${_mmc_dev}
+FB: flash -raw2sparse ${_rootfs_part} "${_rootfs_image}"
+FB: done

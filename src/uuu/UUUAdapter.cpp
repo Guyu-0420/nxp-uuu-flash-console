@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
@@ -40,6 +41,81 @@ QString missingToolText()
 #else
     return QStringLiteral("未找到 uuu");
 #endif
+}
+
+// 去掉 uuu 输出里的 ANSI 转义（如末尾的 `[?25h`），否则日志里会显示成乱码。
+QString stripAnsi(QString text)
+{
+    static const QRegularExpression csi(QStringLiteral("\x1b\\[[0-9;?]*[ -/]*[@-~]"));
+    text.remove(csi);
+    static const QRegularExpression osc(QStringLiteral("\x1b][^\x07\x1b]*(?:\x07|\x1b\\)"));
+    text.remove(osc);
+    static const QRegularExpression twoChar(QStringLiteral("\x1b[@-Z\\-_]"));
+    text.remove(twoChar);
+    return text;
+}
+
+// 把失败的那条命令映射成中文原因与建议；识别不了返回空。
+QString commandHint(const QString& command)
+{
+    // 只看命令名（第一个冒号之后），别把文件名里的关键字当命令：
+    // `SDPS: boot -f ".../imx-boot-...-flash_singleboot"` 里的 "flash" 不是命令。
+    // 用第一个冒号而不是最后一个：Windows 路径里的 `C:` 会把命令名切掉，
+    // 结果 `SDPS: boot -f "C:\..."` 认不出来。
+    QString cmd = command;
+    const int colon = cmd.indexOf(QLatin1Char(':'));
+    if (colon >= 0)
+        cmd = cmd.mid(colon + 1);
+    cmd = cmd.trimmed();
+    // `FB: ucmd <U-Boot 命令>`：取 ucmd 之后的命令名。
+    if (cmd.startsWith(QStringLiteral("ucmd "), Qt::CaseInsensitive))
+        cmd = cmd.mid(5).trimmed();
+    cmd = cmd.toLower();
+    if (cmd.startsWith(QStringLiteral("saveenv")))
+        return QStringLiteral(
+            "原因：写 U-Boot 环境变量（saveenv）失败，常见于 eMMC Boot0 引导分区未使能，"
+            "env 区不可写。\n"
+            "说明：环境变量没保存不影响烧录，板子会用默认环境启动。");
+    if (cmd.startsWith(QStringLiteral("partconf")))
+        return QStringLiteral(
+            "原因：设置 eMMC 启动分区（mmc partconf）失败，一般是控制器号不对或该设备不支持。\n"
+            "建议：确认「eMMC 控制器总线号」与实际一致（i.MX95/93 eMMC=0，8MP eMMC=2）。");
+    if (cmd.startsWith(QStringLiteral("sf probe")) || cmd.startsWith(QStringLiteral("sf ")))
+        return QStringLiteral(
+            "原因：探测 FlexSPI NOR 失败，一般是总线:片选不对。\n"
+            "建议：确认「FlexSPI 总线与片选」（默认 0:0）。");
+    if (cmd.startsWith(QStringLiteral("fatwrite")))
+        return QStringLiteral(
+            "原因：写入启动分区失败，一般是分区号不对，或该分区不是 FAT。\n"
+            "建议：确认「启动分区号」，并保证该分区是 FAT32。");
+    if (cmd.startsWith(QStringLiteral("mmc dev")))
+        return QStringLiteral(
+            "原因：切换 MMC 设备失败，目标介质不存在或控制器号不对。\n"
+            "建议：确认控制器号与介质一致（SD=1，i.MX95/93 eMMC=0，8MP eMMC=2）。");
+    if (cmd.startsWith(QStringLiteral("download")))
+        return QStringLiteral(
+            "原因：把文件下载到板子失败，一般是文件不存在或路径含特殊字符。\n"
+            "建议：重新「选择…」指定文件，路径尽量不含中文与括号。");
+    if (cmd == QStringLiteral("boot") || cmd.startsWith(QStringLiteral("boot "))) {
+        // 引导镜像位填成了整卡镜像：SDPS: boot 读的是 imx-boot，不是 .wic/.img。
+        if (command.contains(QStringLiteral(".wic"), Qt::CaseInsensitive))
+            return QStringLiteral(
+                "原因：引导镜像位置填成了整卡镜像（.wic）。SDPS: boot 需要的是 imx-boot 引导文件。\n"
+                "建议：把「引导镜像文件」改成 imx-boot-*-flash_* 那个文件，整卡镜像填到「系统整卡镜像」。");
+        return QStringLiteral(
+            "原因：BootROM 加载启动文件后设备没重新枚举，两种可能：\n"
+            "· 启动文件与板型不匹配（选错板型或介质）；\n"
+            "· 板端 U-Boot 已正常起来，但起 USB/fastboot 失败（串口显示 USB init failed: -19）。\n"
+            "建议：确认 bootloader 与板型一致（如 imx93evk 用 imx-boot-imx93evk-*），"
+            "且 imx-boot 与整卡镜像来自同一个 BSP 发布"
+            "（同一解压目录里的 uuu.auto 脚本可核对它引用的文件名）；"
+            "换 USB 2.0 口与数据线后重试。");
+    }
+    if (cmd.startsWith(QStringLiteral("flash")))
+        return QStringLiteral(
+            "原因：写入存储失败，一般是介质或连接问题。\n"
+            "建议：检查 USB 连接与线材，确认介质与拨码一致后重试。");
+    return QString();
 }
 
 } // namespace
@@ -146,6 +222,20 @@ void UUUAdapter::listPartitions(const QString& scriptPath)
     m_proc->start();
 }
 
+// 设备过滤：优先 `-ms <序列号>`（重新枚举后 USB 路径会变，序列号不变），
+// 序列号不可用（空 / 占位 12345678）时退回 `-m <USB 路径>`。
+QStringList UUUAdapter::deviceFilterArgs(const DeviceInfo& device)
+{
+    QStringList args;
+    const QString serial = device.serial.trimmed();
+    if (!serial.isEmpty() && serial != QLatin1String("12345678")) {
+        args << QStringLiteral("-ms") << serial;
+    } else if (!device.usbPath.isEmpty()) {
+        args << QStringLiteral("-m") << device.usbPath;
+    }
+    return args;
+}
+
 void UUUAdapter::start(const DeviceInfo& device, const FlashRequest& request)
 {
     if (isRunning())
@@ -167,11 +257,11 @@ void UUUAdapter::start(const DeviceInfo& device, const FlashRequest& request)
     m_verifyEvidence = false;
     m_stage = TaskStage::WaitDevice;
     m_failureStage = TaskStage::WaitDevice;
+    m_lastCommand.clear();
 
     const QString script = request.scriptName.isEmpty() ? QStringLiteral("sd_all") : request.scriptName;
     QStringList args;
-    if (!device.usbPath.isEmpty())
-        args << QStringLiteral("-m") << device.usbPath;
+    args += deviceFilterArgs(device);
     if (m_timeoutSeconds > 0) {
         args << QStringLiteral("-t") << QString::number(m_timeoutSeconds)
              << QStringLiteral("-T") << QString::number(m_timeoutSeconds);
@@ -189,6 +279,47 @@ void UUUAdapter::start(const DeviceInfo& device, const FlashRequest& request)
         ? QFileInfo(request.bootloaderPath).absolutePath()
         : QFileInfo(request.linuxImagePath).absolutePath();
     m_proc->setWorkingDirectory(workDir);
+    m_proc->start();
+}
+
+// 定制脚本烧录：与整卡烧录同走 Flash 模式（阶段解析 + 阶段超时 + 证据判定），
+// 脚本与参数由界面决定。device 非空时按它过滤，一台板子一个进程（多板并烧）。
+void UUUAdapter::startScript(const QString& scriptPath, const QStringList& arguments,
+                             const DeviceInfo& device)
+{
+    if (isRunning())
+        return;
+    const QString exe = resolveExecutable();
+    if (exe.isEmpty()) {
+        emit output(missingToolText());
+        emit finished(-1, false, FlashError::ToolMissing);
+        return;
+    }
+    ++m_runId;
+    m_mode = Mode::Flash;
+    m_buffer.clear();
+    m_cancel = false;
+    m_timedOut = false;
+    m_successEvidence = false;
+    m_failureEvidence = false;
+    m_permissionEvidence = false;
+    m_verifyEvidence = false;
+    m_stage = TaskStage::WaitDevice;
+    m_failureStage = TaskStage::WaitDevice;
+    m_lastCommand.clear();
+
+    QStringList args;
+    args += deviceFilterArgs(device);
+    if (m_timeoutSeconds > 0) {
+        args << QStringLiteral("-t") << QString::number(m_timeoutSeconds)
+             << QStringLiteral("-T") << QString::number(m_timeoutSeconds);
+    }
+    args << QStringLiteral("-b") << scriptPath;
+    args << arguments;
+
+    m_proc->setProgram(exe);
+    m_proc->setArguments(args);
+    m_proc->setWorkingDirectory(QFileInfo(scriptPath).absolutePath());
     m_proc->start();
 }
 
@@ -256,6 +387,7 @@ void UUUAdapter::drain()
     m_buffer += QString::fromLocal8Bit(m_proc->readAll());
     m_buffer.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     m_buffer.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    m_buffer = stripAnsi(m_buffer);
     int pos = 0;
     while ((pos = m_buffer.indexOf(QLatin1Char('\n'))) >= 0) {
         const QString line = m_buffer.left(pos).trimmed();
@@ -289,6 +421,13 @@ void UUUAdapter::handleLine(const QString& line)
         return;
 
     emit output(line);
+    // 记住最后一条命令：失败时用它定位到具体步骤（uuu 只报 Fail，不给原因）。
+    const int cmdAt = line.indexOf(QStringLiteral("Start Cmd:"));
+    if (cmdAt >= 0) {
+        const QString command = line.mid(cmdAt + 10).trimmed();
+        if (!command.isEmpty())
+            m_lastCommand = command;
+    }
     const LineEffect effect = OutputParser::parseLine(line);
     if (effect.permissionEvidence)
         m_permissionEvidence = true;
@@ -349,6 +488,20 @@ FlashError UUUAdapter::classifyFailure() const
     }
 }
 
+// 失败原因分析：定位失败步骤 + 给中文原因与建议。界面直接展示，不用用户翻日志。
+QString UUUAdapter::failureDetail(FlashError error) const
+{
+    QStringList lines;
+    if (!m_lastCommand.isEmpty())
+        lines << QStringLiteral("失败步骤：%1").arg(m_lastCommand);
+    const QString hint = commandHint(m_lastCommand);
+    if (!hint.isEmpty())
+        lines << hint;
+    else if (error != FlashError::None)
+        lines << QStringLiteral("原因：%1。").arg(flashErrorText(error));
+    return lines.join(QLatin1Char('\n'));
+}
+
 void UUUAdapter::onFinished(int exitCode, QProcess::ExitStatus status)
 {
     drain();
@@ -388,7 +541,9 @@ void UUUAdapter::onFinished(int exitCode, QProcess::ExitStatus status)
     if (mode == Mode::Utility) {
         const bool ok = !cancelled && status == QProcess::NormalExit && exitCode == 0
             && m_utilityError.isEmpty();
-        const QString message = ok ? m_utilityLast : m_utilityError;
+        // 失败时优先给 uuu 的 Error 行；没有就退回最后一行输出（如 `Fail (0.004s)`）。
+        const QString message = ok ? m_utilityLast
+                                  : (m_utilityError.isEmpty() ? m_utilityLast : m_utilityError);
         m_utilityError.clear();
         m_utilityLast.clear();
         emit utilityFinished(exitCode, ok, message);

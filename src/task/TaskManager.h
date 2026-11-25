@@ -24,10 +24,17 @@ public:
     void writeFatFile(const QString& filePath, const QString& media,
                       const QString& devicePartition, const QString& targetName);
     // 定制脚本烧录：uuu -t <秒> -b <脚本路径> <参数...>。
-    void flashScript(const QString& scriptPath, const QStringList& arguments);
+    // media = 目标介质（sd/emmc…），空 = 未知；用于判断要不要做 eMMC 专属修复。
+    void flashScript(const QString& scriptPath, const QStringList& arguments,
+                     const QString& media = QString());
+    // 手动发一条 U-Boot 命令：uuu -t <秒> FB: ucmd <命令>。设备须停在 Fastboot。
+    void sendManualCommand(const QString& command);
     void cancel(const QString& taskId);
     void cancelAll();
     bool isFlashTarget(const DeviceInfo& device) const;
+    // 脚本烧录可选设备：串行下载的已配置芯片，或已进入 Fastboot 的 NXP 板子
+    // （脚本可从 Fastboot 继续）。uuu 自身的 gadget 等其它条目不算。
+    bool isScriptTarget(const DeviceInfo& device) const;
     void setBootChecked(const QString& taskId, bool checked);
     void setExecutable(const QString& path);
     void beginQuit();
@@ -70,9 +77,14 @@ private:
     void onPartitions(QVector<FatPartition> partitions, QString error);
     void onUtilityFinished(int exitCode, bool success, QString message);
     QString startJob(const DeviceInfo& device, const FlashRequest& request);
+    // 脚本烧录的单台任务（带 -m）；device.usbPath 为空时退回不加 -m 的单进程。
+    QString startScriptJob(const DeviceInfo& device, const QString& scriptPath,
+                           const QStringList& arguments, const QString& media);
     void onJobOutput(const QString& id, const QString& line);
     void onJobStage(const QString& id, TaskStage stage, int percent);
     void onJobFinished(const QString& id, int exitCode, bool success, FlashError error);
+    // 收尾：写状态、落盘、清理、发信号。
+    void finishJob(const QString& id, bool success, FlashError error);
     FlashError classifyDetect(const QVector<DeviceInfo>& devices, const QString& error) const;
 
     struct Job {
@@ -81,6 +93,8 @@ private:
         QFile* log = nullptr;
         QString lastOutput;
         bool cancelRequested = false;
+        QString scriptText;                 // 定制脚本全文
+        QString media;                      // 目标介质（sd/emmc…）；空 = 未知
     };
 
     AppConfig m_config;

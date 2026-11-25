@@ -18,35 +18,28 @@
 
 超时秒数来自 `config.ini` 的 timeout，默认 30。烧录同时传 `-t` 和 `-T`。检测、读回、重启、FAT 写入只在注明的命令里带 `-t`。
 
-并行烧录：每台设备一个 `UUUAdapter`。只有烧录命令带 `-m <usbPath>`。`usbPath` 是 `uuu -lsusb` 的 Path 列，例如 `1:2`。
+并行烧录：每台设备一个 `UUUAdapter`。烧录命令优先带 `-ms <序列号>`（设备重新枚举后 USB 路径会变、序列号不变），序列号不可用时退回 `-m <usbPath>`（`uuu -lsusb` 的 Path 列，例如 `1:2`）。
 
 工作目录：有系统镜像时用镜像所在目录，否则用启动文件所在目录。
 
 ## 2. 烧录脚本选择
 
-界面不让人直接写命令，只选“用哪个脚本”。三种来源，优先级从低到高：
-
-1. **自动（默认）**：插上板子，程序按 `uuu -lsusb` 报出的芯片名（如 `MX95`）选本地配置 `config/<chip>-config.cfg`，用它 `[script]` 段里该介质的脚本。
-2. **用户选介质**：一颗芯片通常支持多种介质（SD / eMMC / NAND / QSPI NOR / SPI NAND / NVMe），cfg 里每种介质一行；界面上选「目标介质」，脚本随之切换。
-3. **用户自定义脚本**：界面上点「上传自定义脚本…」选一个 `.lst` 文件，优先级最高。
+1. **自动选择（默认）**：插上板子，uuu自动读取chip，用本地芯片配置 `config/<chip>-config.cfg` 的 `[script]` 段。
+2. **用户选择**：一个板子可能有多个墓表介质，config 里面会把芯片手册支持的都写出来，用户可在界面上选择。
+3. **用户自定义脚本**：用户可以自己上传.lst文件
 
 第 1、2 项传给 uuu 的是**脚本名**（`uuu -b sd_all`）；第 3 项传的是**文件路径**（`uuu -b D:/xxx.lst`）。
 
-叠加顺序（后面覆盖前面，`TaskManager::startJob`）：cfg 的 `[script].<介质>` → 界面下拉选的脚本名 → 自定义 `.lst` 路径。
 
-脚本文件类型：用户只需要 `.lst`（uuu 外部脚本，纯文本，见 `uuu功能说明.md` 第 5 节）；文件选择框另允许 `*.auto`。uuu 本身还能把目录、zip、单条命令当 `-b` 参数，我们不用。
-
-### 2.1 要不要带系统镜像
+### 2.1 系统镜像
 
 块设备（SD / eMMC / NVMe）烧整卡 wic，命令行带两个文件：Bootloader + 系统镜像。
-NAND / QSPI NOR / SPI NAND 只烧 Bootloader，命令行只带一个文件。
+NAND / QSPI NOR / SPI NAND 只烧 Bootloader，命令行只带Bootloader。
 
 | 介质 | 传给 `-b` 的文件 |
 | --- | --- |
 | sd / emmc / nvme | Bootloader + 系统镜像 |
 | nand / qspi / spi_nand | 只有 Bootloader |
-
-判定函数 `mediaNeedsImage`（`src/task/TaskRecord.h`）：返回 false 时把 `linuxImagePath` 清空，命令行不追加镜像参数。
 
 ## 3. 功能对照
 
@@ -58,23 +51,21 @@ NAND / QSPI NOR / SPI NAND 只烧 Bootloader，命令行只带一个文件。
 uuu -lsusb
 ```
 
-代码：`TaskManager::detect` → `UUUAdapter::listDevices`。输出列 `Path Chip Pro Vid Pid`，解析在 `src/uuu/OutputParser.cpp`。可烧录条件：协议为 `SDPS` 或 `SDP`，且芯片能匹配某个 `config/*-config.cfg`。`FB` 表示停在 Fastboot，不能开始烧录。
+解析在 `src/uuu/OutputParser.cpp`。`FB` 表示停在 Fastboot，不能开始烧录。
 
-### 3.2 整卡烧录 / 只烧启动文件
+### 3.2 整卡烧录 / 启动文件烧录
 
-界面：「开始整卡烧录」或「开始烧启动文件」。一次提交烧所有可烧设备。已有任务时拒绝下一批。
+界面：「开始整卡烧录」或「开始启动文件烧录」。一次提交烧所有可烧设备。已有任务时拒绝下一批。
 
 ```text
-uuu -m <usbPath> -t <秒> -T <秒> -b <脚本> <启动文件> [系统镜像]
+uuu [-ms <序列号>|-m <usbPath>] -t <秒> -T <秒> -b <脚本> <启动文件> [系统镜像]
 ```
 
 代码：`MainWindow::startFlash` → `TaskManager::submit` → `startJob` → `UUUAdapter::start`。
 
-整批共用同一份启动文件与系统镜像，脚本按每台设备自己的芯片配置查。因此一批里出现多种芯片时（如 MX93 + MX95），界面给出提示，点「开始」时再确认一次；默认不继续。代码：`MainWindow::confirmMixedChips`。
+阶段由 uuu 输出行决定，`OutputParser`：`SDP:` / `SDPS:` / `SDPV:` 加载启动文件，进入 `FB:` 之前为等待 Fastboot，`FB:` 且含 `flash` 为写镜像，`FB: done` 或 `Success 1 Failure 0` 为完成。
 
-阶段由 uuu 输出行决定，`OutputParser`：`SDP:` / `SDPS:` / `SDPV:` 为加载启动文件，进入 `FB:` 之前为等待 Fastboot，`FB:` 且含 `flash` 为写镜像，`FB: done` 或 `Success 1 Failure 0` 为完成。
-
-### 3.3 取消
+### 3.3 中断烧录
 
 只作用于烧录进程，不作用于检测、读回、重启、FAT。
 
@@ -84,24 +75,20 @@ uuu -m <usbPath> -t <秒> -T <秒> -b <脚本> <启动文件> [系统镜像]
 
 代码：`TaskManager::cancel` / `cancelAll` → `UUUAdapter::cancel`。
 
-### 3.4 启动镜像
+### 3.4 解压官方镜像包
 
-不调用 uuu。`BspExtractor` 从官方 zip 抽出启动文件和系统镜像。挑文件按芯片 cfg 的 `[image] bootloader=` / `linux=` 规则（空格分隔的 glob）；规则为空时回退内置启发式（`src/task/BspPackage.cpp`）。版本不一致时界面禁止烧录。
+`BspExtractor` 用系统 `unzip` 从官方 zip 抽出启动文件和系统镜像。版本不一致时界面禁止烧录。
 
-### 3.5 读回校验
+### 3.5 读回校验 
 
-SD、eMMC、NVMe、QSPI。设备须在 Fastboot。程序每次写脚本到数据目录 `scripts/verify_<介质>.lst`。
+仅 SD、eMMC。设备须在 Fastboot。程序每次写脚本到数据目录 `scripts/verify_<介质>.lst`。
 
 ```text
 uuu -t <秒> -b <数据目录>/scripts/verify_sd.lst <系统镜像>
 uuu -t <秒> -b <数据目录>/scripts/verify_emmc.lst <系统镜像>
-uuu -t <秒> -b <数据目录>/scripts/verify_nvme.lst <系统镜像>
-uuu -t <秒> -b <数据目录>/scripts/verify_qspi.lst <启动文件>
 ```
 
-整卡烧录的（SD / eMMC / NVMe）比 wic 系统镜像；QSPI 只写启动文件，比启动文件本身。
-
-SD / eMMC 正文（`verify_sd.lst` 用 `${sd_dev}`，`verify_emmc.lst` 用 `${emmc_dev}`）：
+`verify_sd.lst` 使用 `${sd_dev}`，`verify_emmc.lst` 使用 `${emmc_dev}`。正文：
 
 ```text
 uuu_version 1.5.243
@@ -115,30 +102,7 @@ FB: done
 
 `-seek` / `-skip` 的 `0x800000` 是跳过前 8MB。原因：`sd_all` 写完整卡后又把启动文件写进前 8MB，这一段与 wic 原文件不一致。
 
-NVMe 从 0 比，`nvme read` 按 512 字节块：
-
-```text
-uuu_version 1.5.243
-# @_image                | wic image to verify (read back and compare CRC32)
-FB: ucmd pci
-FB: ucmd nvme scan
-FB: crc -f _image -format "nvme read $loadaddr" -blksz 512
-FB: done
-```
-
-QSPI 从 0 比启动文件，`sf read` 按字节：
-
-```text
-uuu_version 1.5.243
-# @_image                | flexspi bootloader to verify (read back and compare CRC32)
-FB: ucmd sf probe
-FB: crc -f _image -format "sf read $loadaddr" -blksz 1
-FB: done
-```
-
-NAND / SPI NAND 暂不支持读回校验：`nandbcb` / `fspinand` 不是原样写入，逐字节比会误报。
-
-代码：`TaskManager::verifyCrc` → `VerifyScript::body` → `UUUAdapter::runUtility`。
+代码：`TaskManager::verifyCrc` → `UUUAdapter::runUtility`。
 
 ### 3.6 重启设备
 
@@ -201,16 +165,24 @@ uuu -t <秒> -b fat_write <本地文件> mmc <设备:分区> <目标文件名>
 | POST | /v1/flash | `TaskManager::submit` |
 | POST | /v1/cancel | `cancelAll`，或按 `taskId` 取消一条 |
 
-`POST /v1/flash` 正文：`bootloader`、`image`、`media`、`board`、`script`、`scriptPath`、`usbPath`。`usbPath` 为空时烧所有可烧设备。`script` 是内置脚本名，`scriptPath` 是 `.lst` 路径。
+### 3.11 定制脚本（预设）
 
-### 3.11 查看脚本
-
-界面：「查看脚本…」。自定义 `.lst` 用系统默认程序打开，不调 uuu；内置脚本打印正文：
+界面「定制脚本」页：预设 → 参数 → 生成脚本 → 直接烧录。预设只来自 presets/ 目录（数据目录 + 程序同目录）下的 `*.uuu` / `*.lst`，不列 uuu 内置脚本。
 
 ```text
-uuu -bshow <内置脚本名>
+uuu -t <秒> -T <秒> -b <数据目录>/scripts/<预设>.lst <按出现顺序的文件参数...>
 ```
 
-不需要板子（`-bshow` 只打印脚本），退出码 0，输出按 Utility 模式打到日志。代码：`MainWindow::showScriptContents` → `TaskManager::showScript`。
+代码：`MainWindow::flashPreset` → `TaskManager::flashScript` → `UUUAdapter::startScript`。**与整卡烧录同走 Flash 模式**：阶段解析、阶段超时、任务记录（`tasks.json` + `logs/<id>.log`）都生效。
 
-自己写脚本看 `自定义脚本说明.md`（随程序打包在 exe 同目录 `docs/`，菜单「脚本写法说明」打开）。
+文件参数不内联进脚本，保留裸占位符 `_flash.bin`，由 uuu 的 `-b` 位置参数按出现顺序替换。真机验证：uuu 不替换 `${_x}`，也不替换带引号的 `_x`；路径作为参数传入时含空格也安全。非文件参数（`@const` / `@enum` / `@mode`）内联进脚本。
+
+`@mode` + `@if` 条件块在渲染时裁剪；只在 `@if` 分支里用到的参数随条件自动显隐。`@draft` 模板在预设下拉标注「需验证」、灰显不可烧录。解析与渲染在 `src/uuu/ScriptPreset.cpp`，表单在 `MainWindow::rebuildPresetParams`。
+
+`POST /v1/flash` 正文：`bootloader`、`image`、`media`、`board`、`script`、`scriptPath`、`usbPath`。`usbPath` 为空时烧所有可烧设备。`script` 是内置脚本名，`scriptPath` 是 `.lst` 路径。
+
+### 3.12 串口（uuu 无对应）
+
+uuu 只管 USB 阶段，没有读串口的能力。板子停在串行下载后没重新枚举、或没进 Fastboot 时，uuu 的日志看不出原因；本程序直接读板子的 DEBUG UART（`src/serial/SerialConsole.cpp`，Qt Serial Port），既能看启动日志，也能发 U-Boot 命令（`mmc list` / `mmc info` / `env info` / `mmc erase`）。
+
+端口与波特率记在 `config.ini` 的 `Serial/Port`、`Serial/Baud`（默认 115200），端口下拉里的默认调试口提示取自板型配置的 `b*.debugUart`（见 `NXP板卡资料.md`）。串口与 uuu 互不干扰：uuu 走 USB，串口走板子的 UART。

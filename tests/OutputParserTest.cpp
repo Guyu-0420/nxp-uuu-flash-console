@@ -19,6 +19,7 @@ private slots:
     void flashErrorTextMatchesDoc();
     void stripsProtocolColon();
     void parsesFastbootRowWithEmptyChip();
+    void parsesSerialNumberColumn();
     void parsesMmcPartsDosTable();
     void parsesMmcPartsGptHasNoFatType();
     void emptyMmcPartsHasNoPartitions();
@@ -190,6 +191,26 @@ void OutputParserTest::parsesFastbootRowWithEmptyChip()
 
 // u-boot `mmc part` on a DOS-partitioned SD card: the boot partition is FAT
 // (type 0c), the rootfs is Linux (type 83).
+// 序列号列（Serial_no）用于 -ms 过滤：重新枚举后 USB 路径会变，序列号不变。
+void OutputParserTest::parsesSerialNumberColumn()
+{
+    const QString real = QStringLiteral(
+        "uuu (Universal Update Utility) for nxp imx chips -- libuuu_1.5.243-0-g230f1b1\r\n"
+        "Connected Known USB Devices\r\n"
+        "\tPath\t Chip\t Pro\t Vid\t Pid\t BcdVersion\t Serial_no\r\n"
+        "\t====================================================================\r\n"
+        "\t2:4\t MX95\t SDPS:\t 0x1FC9\t 0x015D\t 0x0002\t 09A2B8C344224298\r\n"
+        "\t2:15\t \t FB:\t 0x1FC9\t 0x0152\t 0x7EA4\t 09A2B8C344224298\r\n");
+
+    const auto devices = OutputParser::parseLsusb(real);
+    QCOMPARE(devices.size(), 2);
+    QCOMPARE(devices.at(0).usbPath, QStringLiteral("2:4"));
+    QCOMPARE(devices.at(0).serial, QStringLiteral("09A2B8C344224298"));
+    QCOMPARE(devices.at(1).protocol, QStringLiteral("FB"));
+    QVERIFY(devices.at(1).chip.isEmpty());
+    QCOMPARE(devices.at(1).serial, QStringLiteral("09A2B8C344224298"));
+}
+
 void OutputParserTest::parsesMmcPartsDosTable()
 {
     const QString real = QStringLiteral(

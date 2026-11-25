@@ -4,6 +4,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -104,6 +106,13 @@ QString defaultScriptForMedia(const QString& media)
 
 QString appStorageDir()
 {
+    // 测试 / 绿色版：设 UVS_CONFIG_DIR 就用它，避开程序目录。
+    const QByteArray override = qgetenv("UVS_CONFIG_DIR");
+    if (!override.isEmpty()) {
+        const QString dir = QString::fromLocal8Bit(override);
+        QDir().mkpath(dir);
+        return dir;
+    }
     const QString appDir = QCoreApplication::applicationDirPath();
     if (QFileInfo(appDir).isWritable())
         return appDir;
@@ -127,13 +136,16 @@ QString AppConfig::configDir() const
 // 找不到时兼容旧布局（cfg 直接放在程序目录）。
 QString AppConfig::chipConfigDir() const
 {
-    const QDir base(m_dir);
-    if (base.exists(QStringLiteral("config")))
-        return base.filePath(QStringLiteral("config"));
-    const bool hasFlat = !base.entryList({QStringLiteral("*-config.cfg")}, QDir::Files).isEmpty();
-    if (hasFlat)
-        return m_dir;
-    return base.filePath(QStringLiteral("config"));
+    // 芯片 cfg 随程序打包：优先数据目录，再找程序目录（测试把数据目录指到临时目录时仍能读到）。
+    const QStringList bases = {m_dir, QCoreApplication::applicationDirPath()};
+    for (const QString& base : bases) {
+        const QDir dir(base);
+        if (dir.exists(QStringLiteral("config")))
+            return dir.filePath(QStringLiteral("config"));
+        if (!dir.entryList({QStringLiteral("*-config.cfg")}, QDir::Files).isEmpty())
+            return base;
+    }
+    return QDir(m_dir).filePath(QStringLiteral("config"));
 }
 
 QString AppConfig::uuuPath() const { return m_uuuPath; }
@@ -143,6 +155,25 @@ QString AppConfig::linuxImagePath() const { return m_linuxImagePath; }
 QString AppConfig::boardId() const { return m_boardId; }
 QString AppConfig::mediaId() const { return m_mediaId; }
 void AppConfig::setMediaId(const QString& id) { m_mediaId = id; saveGlobal(); }
+QString AppConfig::serialPort() const { return m_serialPort; }
+int AppConfig::serialBaud() const { return m_serialBaud; }
+
+void AppConfig::setSerialPort(const QString& port)
+{
+    if (m_serialPort == port)
+        return;
+    m_serialPort = port;
+    saveGlobal();
+}
+
+void AppConfig::setSerialBaud(int baud)
+{
+    if (m_serialBaud == baud)
+        return;
+    m_serialBaud = baud;
+    saveGlobal();
+}
+
 QString AppConfig::logDir() const { return m_logDir; }
 QString AppConfig::dataDir() const { return m_dataDir; }
 
@@ -229,6 +260,10 @@ void AppConfig::loadGlobal()
     m_linuxImagePath = settings.value(QStringLiteral("Tool/LinuxImage"), m_linuxImagePath).toString();
     m_boardId = settings.value(QStringLiteral("Tool/Board"), m_boardId).toString();
     m_mediaId = settings.value(QStringLiteral("Tool/Media"), m_mediaId).toString();
+    m_serialPort = settings.value(QStringLiteral("Serial/Port"), m_serialPort).toString();
+    m_serialBaud = settings.value(QStringLiteral("Serial/Baud"), m_serialBaud).toInt();
+    if (m_serialBaud <= 0)
+        m_serialBaud = 115200;
     m_resetAfterFlash = settings.value(QStringLiteral("Flash/ResetAfterFlash"), m_resetAfterFlash).toBool();
     m_verifyAfterFlash = settings.value(QStringLiteral("Flash/VerifyAfterFlash"), m_verifyAfterFlash).toBool();
     m_apiEnabled = settings.value(QStringLiteral("Api/Enabled"), m_apiEnabled).toBool();
@@ -240,6 +275,7 @@ void AppConfig::loadGlobal()
         m_logDir = QStringLiteral("logs");
     m_dataDir = settings.value(QStringLiteral("Data/Dir"), m_dataDir).toString();
     m_timeoutSeconds = settings.value(QStringLiteral("Device/TimeoutSeconds"), m_timeoutSeconds).toInt();
+    m_presetValuesJson = settings.value(QStringLiteral("Presets/Values"), m_presetValuesJson).toString();
     if (m_timeoutSeconds <= 0)
         m_timeoutSeconds = 30;
     if (!existed)
@@ -257,6 +293,8 @@ void AppConfig::saveGlobal()
     settings.setValue(QStringLiteral("Tool/LinuxImage"), m_linuxImagePath);
     settings.setValue(QStringLiteral("Tool/Board"), m_boardId);
     settings.setValue(QStringLiteral("Tool/Media"), m_mediaId);
+    settings.setValue(QStringLiteral("Serial/Port"), m_serialPort);
+    settings.setValue(QStringLiteral("Serial/Baud"), m_serialBaud);
     settings.setValue(QStringLiteral("Flash/ResetAfterFlash"), m_resetAfterFlash);
     settings.setValue(QStringLiteral("Flash/VerifyAfterFlash"), m_verifyAfterFlash);
     settings.setValue(QStringLiteral("Api/Enabled"), m_apiEnabled);
@@ -264,7 +302,34 @@ void AppConfig::saveGlobal()
     settings.setValue(QStringLiteral("Log/LogDir"), m_logDir);
     settings.setValue(QStringLiteral("Data/Dir"), m_dataDir);
     settings.setValue(QStringLiteral("Device/TimeoutSeconds"), m_timeoutSeconds);
+    settings.setValue(QStringLiteral("Presets/Values"), m_presetValuesJson);
     settings.sync();
+}
+
+// 预设参数记忆：整个映射存成一个 JSON 字符串（参数名可能含 `.`，不能直接当 INI 键）。
+QMap<QString, QString> AppConfig::presetValues(const QString& presetId) const
+{
+    QMap<QString, QString> out;
+    if (presetId.isEmpty())
+        return out;
+    const QJsonObject all = QJsonDocument::fromJson(m_presetValuesJson.toUtf8()).object();
+    const QJsonObject obj = all.value(presetId).toObject();
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it)
+        out.insert(it.key(), it.value().toString());
+    return out;
+}
+
+void AppConfig::setPresetValues(const QString& presetId, const QMap<QString, QString>& values)
+{
+    if (presetId.isEmpty() || values.isEmpty())
+        return;
+    QJsonObject all = QJsonDocument::fromJson(m_presetValuesJson.toUtf8()).object();
+    QJsonObject obj = all.value(presetId).toObject();
+    for (auto it = values.constBegin(); it != values.constEnd(); ++it)
+        obj.insert(it.key(), it.value());
+    all.insert(presetId, obj);
+    m_presetValuesJson = QString::fromUtf8(QJsonDocument(all).toJson(QJsonDocument::Compact));
+    saveGlobal();
 }
 
 void AppConfig::writeDefaultChip()
@@ -348,6 +413,12 @@ void AppConfig::loadChips()
             board.id = settings.value(prefix + QStringLiteral("id")).toString();
             board.name = settings.value(prefix + QStringLiteral("name")).toString();
             board.bootloader = settings.value(prefix + QStringLiteral("bootloader")).toString();
+            board.debugUart = settings.value(prefix + QStringLiteral("debugUart")).toString();
+            board.loginSerial = settings.value(prefix + QStringLiteral("loginSerial")).toString();
+            board.switchDownload = settings.value(prefix + QStringLiteral("switchDownload")).toString();
+            board.switchSd = settings.value(prefix + QStringLiteral("switchSd")).toString();
+            board.switchEmmc = settings.value(prefix + QStringLiteral("switchEmmc")).toString();
+            board.dtb = settings.value(prefix + QStringLiteral("dtb")).toString();
             // b*.media（可烧录，uuu 能写入）/ b*.onboard（板载，硬件存在性）：
             // 逗号分隔；留空则 media 回落芯片级、onboard 为空。
             // QSettings 对含逗号的值有两种读法：列表（sd, emmc）或带引号的整串（"sd,emmc"），
@@ -408,6 +479,11 @@ ChipConfig AppConfig::defaultChipConfig() const
     fallback.guidePage = defaultGuidePage();
     fallback.valid = true;
     return fallback;
+}
+
+QVector<ChipConfig> AppConfig::chips() const
+{
+    return m_chips;
 }
 
 ChipConfig AppConfig::chipConfig(const QString& chip) const

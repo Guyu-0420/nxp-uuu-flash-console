@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets SerialPort)
 
 file(GLOB UVS_CHIP_CFGS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/config/*-config.cfg")
 
@@ -40,6 +40,9 @@ function(uvs_copy_configs target)
             ${UVS_USER_DOCS}
             "$<TARGET_FILE_DIR:${target}>/docs"
         COMMAND_EXPAND_LISTS
+        # 先清掉旧副本：预设改名/删除后，exe 同目录不再残留过时脚本。
+        COMMAND ${CMAKE_COMMAND} -E rm -rf
+            "$<TARGET_FILE_DIR:${target}>/presets"
         COMMAND ${CMAKE_COMMAND} -E make_directory
             "$<TARGET_FILE_DIR:${target}>/presets"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -72,6 +75,8 @@ add_executable(uuu-flash-console
     src/uuu/ScriptBuilder.cpp
     src/uuu/ScriptPreset.h
     src/uuu/ScriptPreset.cpp
+    src/serial/SerialConsole.h
+    src/serial/SerialConsole.cpp
     src/api/FlashApiServer.h
     src/api/FlashApiServer.cpp
     src/gui/AppIcon.h
@@ -85,7 +90,7 @@ add_executable(uuu-flash-console
 )
 
 target_include_directories(uuu-flash-console PRIVATE src)
-target_link_libraries(uuu-flash-console PRIVATE Qt6::Network Qt6::Widgets)
+target_link_libraries(uuu-flash-console PRIVATE Qt6::Network Qt6::Widgets Qt6::SerialPort)
 
 uvs_copy_configs(uuu-flash-console)
 
@@ -230,12 +235,26 @@ if(BUILD_TESTING)
         uvs_copy_runtime_dlls(script-builder-tests)
     endif()
 
+    # 验证用：渲染 presets/ 全部预设，供 `uuu -dry` 干跑。
+    add_executable(script-preset-render
+        tests/RenderPresets.cpp
+        src/uuu/ScriptPreset.h
+        src/uuu/ScriptPreset.cpp
+    )
+    target_include_directories(script-preset-render PRIVATE src)
+    target_link_libraries(script-preset-render PRIVATE Qt6::Core)
+    if(WIN32)
+        uvs_copy_runtime_dlls(script-preset-render)
+    endif()
+
     add_executable(script-preset-tests
         tests/ScriptPresetTest.cpp
         src/uuu/ScriptPreset.h
         src/uuu/ScriptPreset.cpp
     )
     target_include_directories(script-preset-tests PRIVATE src)
+    target_compile_definitions(script-preset-tests PRIVATE
+        PRESET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
     target_link_libraries(script-preset-tests PRIVATE Qt6::Test)
     add_test(NAME script-preset-tests COMMAND script-preset-tests)
     if(WIN32)
@@ -265,5 +284,17 @@ if(BUILD_TESTING)
     uvs_copy_configs(app-config-tests)
     if(WIN32)
         uvs_copy_runtime_dlls(app-config-tests)
+    endif()
+
+    add_executable(serial-console-tests
+        tests/SerialConsoleTest.cpp
+        src/serial/SerialConsole.h
+        src/serial/SerialConsole.cpp
+    )
+    target_include_directories(serial-console-tests PRIVATE src)
+    target_link_libraries(serial-console-tests PRIVATE Qt6::Test Qt6::SerialPort)
+    add_test(NAME serial-console-tests COMMAND serial-console-tests)
+    if(WIN32)
+        uvs_copy_runtime_dlls(serial-console-tests)
     endif()
 endif()

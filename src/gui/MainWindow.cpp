@@ -33,8 +33,12 @@
 #include <QJsonArray>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QBrush>
+#include <QColor>
 #include <QSignalBlocker>
 #include <QSizePolicy>
+#include <QStandardItem>
+#include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTabWidget>
@@ -89,6 +93,154 @@ void paintStep(QLabel* label, const QString& title, const QString& mode)
 bool isFastbootDevice(const DeviceInfo& device)
 {
     return device.protocol.compare(QStringLiteral("FB"), Qt::CaseInsensitive) == 0;
+}
+
+// 把配置里的拨码文字压短，统一成「开关名 = 各位」：
+//   「SW1301-1 = 1，-2 = 1，-3 = 0，-4 = 0（…）」→「SW1301=1100」
+//   「SW4 = x 0 0 1（Serial Downloader）」→「SW4=x001」
+// 前一种写法按开关编号 1→N 排位，与实物一致；官方手册从最高位写起（第 4 位在最左），
+// 顺序正好相反，界面上另给一行说明（见 dipOrderNote）。
+QString compactSwitch(const QString& text)
+{
+    QString head = text;
+    const int at = head.indexOf(QStringLiteral("（"));
+    if (at >= 0)
+        head = head.left(at);
+    head.remove(QLatin1Char(' '));
+    head = head.trimmed();
+
+    const int dash = head.indexOf(QLatin1Char('-'));
+    if (dash > 0) {
+        const QString name = head.left(dash);
+        QMap<int, QString> bits;
+        const QStringList parts = head.mid(dash + 1).split(QStringLiteral("，"), Qt::SkipEmptyParts);
+        bool ok = !parts.isEmpty();
+        for (const QString& part : parts) {
+            const int eq = part.indexOf(QLatin1Char('='));
+            if (eq <= 0) {
+                ok = false;
+                break;
+            }
+            QString key = part.left(eq);
+            key.remove(QLatin1Char('-'));
+            bool numOk = false;
+            const int index = key.toInt(&numOk);
+            if (!numOk) {
+                ok = false;
+                break;
+            }
+            bits.insert(index, part.mid(eq + 1));
+        }
+        if (ok && !bits.isEmpty()) {
+            QString compact;
+            for (const QString& bit : bits)
+                compact += bit;
+            return QStringLiteral("%1=%2").arg(name, compact);
+        }
+    }
+    return head;
+}
+
+// 拨码位序说明：上面那种按「-1 = x，-2 = y」写的板子，界面按开关编号 1→N 显示，
+// 与实物一致；官方手册从最高位写起，顺序相反，容易看错，所以显式说明。
+QString dipOrderNote(const BoardProfile& board)
+{
+    const QStringList switches{board.switchSd, board.switchEmmc, board.switchDownload};
+    for (const QString& item : switches) {
+        if (item.contains(QLatin1Char('-')))
+            return QStringLiteral("位序按开关编号 1→N，官方手册从最高位写起");
+    }
+    return QString();
+}
+
+// 拨码与串口的关系：只有拨到启动介质才会打启动日志，拨到串行下载不打。
+QString serialDipGuide(const BoardProfile& board)
+{
+    QStringList boot;
+    if (!board.switchSd.isEmpty())
+        boot << QStringLiteral("SD %1").arg(compactSwitch(board.switchSd));
+    if (!board.switchEmmc.isEmpty())
+        boot << QStringLiteral("eMMC %1").arg(compactSwitch(board.switchEmmc));
+    QString text;
+    if (!boot.isEmpty())
+        text = QStringLiteral("拨到启动介质（%1）板子才会启动、才会往串口打启动日志。")
+                   .arg(boot.join(QStringLiteral(" / ")));
+    if (!board.switchDownload.isEmpty()) {
+        if (!text.isEmpty())
+            text += QLatin1Char('\n');
+        text += QStringLiteral("拨到串行下载（%1）串口什么都不输出，"
+                               "这是「打开串口没反应」最常见的原因。")
+                    .arg(compactSwitch(board.switchDownload));
+    }
+    const QString note = dipOrderNote(board);
+    if (!note.isEmpty())
+        text += QStringLiteral("\n%1。").arg(note);
+    return text;
+}
+
+// 定制脚本页的拨码提示：目标介质和 UUU 下载各拨到哪。
+QString presetDipGuide(const BoardProfile& board)
+{
+    QStringList items;
+    if (!board.switchSd.isEmpty())
+        items << QStringLiteral("SD %1").arg(compactSwitch(board.switchSd));
+    if (!board.switchEmmc.isEmpty())
+        items << QStringLiteral("eMMC %1").arg(compactSwitch(board.switchEmmc));
+    if (!board.switchDownload.isEmpty())
+        items << QStringLiteral("UUU 烧录 %1").arg(compactSwitch(board.switchDownload));
+    if (items.isEmpty())
+        return QString();
+    QString text = QStringLiteral("拨码：%1").arg(items.join(QStringLiteral(" / ")));
+    const QString note = dipOrderNote(board);
+    if (!note.isEmpty())
+        text += QStringLiteral("（%1）").arg(note);
+    return text;
+}
+
+// 引导镜像与整卡镜像填反了没有：返回空串表示没问题，否则是给用户看的中文提示。
+// uuu 只会报「等待 Fastboot 超时」，看不出根因，所以烧录前直接拦下来。
+QString swappedFilesWarning(const QString& bootloader, const QString& image)
+{
+    const bool bootIsWhole = ScriptPreset::looksLikeWholeCardImage(bootloader);
+    const bool imageIsBoot = ScriptPreset::looksLikeBootloader(image);
+    if (!bootIsWhole && !imageIsBoot)
+        return QString();
+    QStringList lines;
+    lines << QStringLiteral("这两个文件可能填反了：");
+    if (bootIsWhole)
+        lines << QStringLiteral("· 「引导镜像文件」填的是整卡镜像：%1")
+                     .arg(QDir::toNativeSeparators(bootloader));
+    if (imageIsBoot)
+        lines << QStringLiteral("· 「系统整卡镜像」填的是引导镜像：%1")
+                     .arg(QDir::toNativeSeparators(image));
+    lines << QStringLiteral("引导镜像应选 imx-boot-*-flash_* 那个文件，"
+                            "整卡镜像应选 .wic（或 .img）那个文件，对调后再试。");
+    return lines.join(QLatin1Char('\n'));
+}
+
+// 定制脚本参数里引导镜像 / 整卡镜像填反了没有：按参数名+说明判断角色，再看值的类型。
+QString swappedPresetFilesWarning(const ScriptPreset::Preset& preset,
+                                  const QMap<QString, QString>& values)
+{
+    QString bootloader;
+    QString image;
+    for (const ScriptPreset::Param& param : preset.params) {
+        if (!ScriptPreset::isFilePath(param))
+            continue;
+        const QString key = (param.name + QLatin1Char(' ') + param.description).toLower();
+        const QString value = values.value(param.name);
+        if (value.isEmpty())
+            continue;
+        const bool bootRole = key.contains(QStringLiteral("boot"))
+            || key.contains(QStringLiteral("引导")) || key.contains(QStringLiteral("flash"));
+        const bool imageRole = key.contains(QStringLiteral("image"))
+            || key.contains(QStringLiteral("整卡")) || key.contains(QStringLiteral("系统"));
+        if (bootRole && !imageRole)
+            bootloader = value;
+        else if (imageRole && !bootRole)
+            image = value;
+    }
+    return swappedFilesWarning(bootloader, image);
 }
 
 } // namespace
@@ -183,7 +335,7 @@ void MainWindow::buildUi()
         "QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left; left:12px; padding:0; background:transparent; color:#1f2933; }"
         "QLineEdit { background:#ffffff; border:1px solid #cfd6e0; border-radius:6px; padding:5px 8px; font-weight:400; }"
         "QLineEdit:focus { border:1px solid #0f6b4c; }"
-        "QPlainTextEdit { background:#ffffff; border:1px solid #e4e7ec; border-radius:8px; padding:8px; font-family:Consolas, monospace; font-weight:400; }"
+        "QPlainTextEdit { background:#ffffff; border:1px solid #e4e7ec; border-radius:8px; padding:8px; font-family:Consolas, \"Microsoft YaHei UI\", monospace; font-weight:400; }"
         "QComboBox { background:#ffffff; border:1px solid #cfd6e0; border-radius:6px; padding:4px 8px; font-weight:400; }"
         "QComboBox::drop-down { border:none; width:24px; }"
         "QLabel { background:transparent; font-weight:400; }"
@@ -493,7 +645,7 @@ void MainWindow::buildUi()
     m_progress = new QProgressBar;
     m_progress->setRange(0, 100);
     m_progress->setValue(0);
-    m_progress->setFormat(QStringLiteral("总进度 %p%"));
+    m_progress->setFormat(QStringLiteral("当前步骤 %p%"));
     taskLayout->addWidget(m_progress);
 
     m_result = new QLabel(QStringLiteral("—"));
@@ -543,12 +695,11 @@ void MainWindow::buildUi()
     pageScroll->setFrameShape(QFrame::NoFrame);
     pageScroll->setWidget(pageCols);
     pageScroll->setMinimumHeight(200);
-    flashLayout->addWidget(pageScroll, 1);
 
-    auto logBox = new QGroupBox(QStringLiteral("命令行输出"));
-    logBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    logBox->setMaximumHeight(140);
-    auto logLayout = new QVBoxLayout(logBox);
+    // 命令行输出单独占一个标签页：纵向空间更大，烧录日志看得更清楚。
+    auto logTab = new QWidget;
+    auto logLayout = new QVBoxLayout(logTab);
+    logLayout->setContentsMargins(8, 8, 8, 8);
     auto logActions = new QHBoxLayout;
     logActions->addStretch(1);
     auto clearBtn = new QPushButton(QStringLiteral("清空"));
@@ -558,10 +709,58 @@ void MainWindow::buildUi()
     logLayout->addLayout(logActions);
     m_log = new QPlainTextEdit;
     m_log->setReadOnly(true);
-    m_log->setMinimumHeight(48);
+    m_log->setMinimumHeight(60);
     m_log->setMaximumBlockCount(5000);
-    m_log->setStyleSheet(QStringLiteral("font-family:Menlo,Consolas,monospace;font-size:13px;"));
+    m_log->setStyleSheet(QStringLiteral(
+        "font-family:Consolas,\"Microsoft YaHei UI\",monospace;font-size:13px;"));
     logLayout->addWidget(m_log, 1);
+    // 手动命令：设备停在 Fastboot 时可直接发一条 U-Boot 命令（如 saveenv）。
+    // 自动烧录失败后也能用它手动补救，自动 / 手动两条路都有。
+    auto manualRow = new QHBoxLayout;
+    manualRow->setSpacing(6);
+    m_manualEdit = new QLineEdit;
+    m_manualEdit->setPlaceholderText(
+        QStringLiteral("手动命令（设备须停在 Fastboot），如 saveenv / env default -a / mmc dev 0"));
+    m_manualEdit->setToolTip(QStringLiteral("发送后由 uuu 执行：FB: ucmd <命令>。"));
+    m_manualSendBtn = new QPushButton(QStringLiteral("发送命令"));
+    manualRow->addWidget(new QLabel(QStringLiteral("手动命令")));
+    manualRow->addWidget(m_manualEdit, 1);
+    manualRow->addWidget(m_manualSendBtn);
+    logLayout->addLayout(manualRow);
+    connect(m_manualSendBtn, &QPushButton::clicked, this, &MainWindow::sendManualCommand);
+    connect(m_manualEdit, &QLineEdit::returnPressed, this, &MainWindow::sendManualCommand);
+
+    // 常用补救命令：整卡烧录失败后一键发送（发送前弹确认，避免误触）。
+    // 自动烧录 + 手动补救两条路都有。
+    auto quickRow = new QHBoxLayout;
+    quickRow->setSpacing(6);
+    quickRow->addWidget(new QLabel(QStringLiteral("常用命令")));
+    const QStringList quickCommands{
+        QStringLiteral("mmc dev 0"),
+        QStringLiteral("env default -a"),
+        QStringLiteral("saveenv"),
+    };
+    for (const QString& cmd : quickCommands) {
+        auto* btn = new QPushButton(cmd);
+        btn->setToolTip(QStringLiteral("发送前先确认，执行：uuu FB: ucmd %1").arg(cmd));
+        quickRow->addWidget(btn);
+        connect(btn, &QPushButton::clicked, this, [this, cmd] {
+            if (QMessageBox::question(
+                    this, QStringLiteral("确认发送命令"),
+                    QStringLiteral("要在设备上执行这条命令吗？\n\nFB: ucmd %1\n\n"
+                                   "设备须停在 Fastboot。").arg(cmd))
+                != QMessageBox::Yes)
+                return;
+            if (!m_manualEdit)
+                return;
+            m_manualEdit->setText(cmd);
+            sendManualCommand();
+        });
+    }
+    quickRow->addStretch(1);
+    logLayout->addLayout(quickRow);
+
+    flashLayout->addWidget(pageScroll, 1);
 
     connect(clearBtn, &QPushButton::clicked, m_log, &QPlainTextEdit::clear);
     connect(exportBtn, &QPushButton::clicked, this, &MainWindow::exportLog);
@@ -569,10 +768,16 @@ void MainWindow::buildUi()
     m_flashTab = flashTab;
     m_tabs->addTab(flashTab, QStringLiteral("烧录"));
 
-    // 定制脚本：预设（uuu 内置 + presets/*.uuu）→ 参数（可选 / 不可选）→ 脚本预览 → 直接烧录。
+    // 定制脚本：预设（presets/ 下的 .uuu / .lst）→ 参数（可选 / 不可选）→ 脚本预览 → 直接烧录。
     m_presetTab = new QWidget;
-    auto presetLayout = new QHBoxLayout(m_presetTab);
-    presetLayout->setContentsMargins(0, 8, 0, 0);
+    auto presetTabLayout = new QVBoxLayout(m_presetTab);
+    presetTabLayout->setContentsMargins(0, 8, 0, 0);
+    presetTabLayout->setSpacing(10);
+
+    // 上下排：预设 + 参数在上，脚本预览在下（横向并排会留大片空白）。
+    auto presetCols = new QWidget;
+    auto presetLayout = new QVBoxLayout(presetCols);
+    presetLayout->setContentsMargins(0, 0, 0, 0);
     presetLayout->setSpacing(10);
 
     auto presetLeft = new QWidget;
@@ -584,11 +789,17 @@ void MainWindow::buildUi()
     presetRow->setSpacing(8);
     presetRow->addWidget(new QLabel(QStringLiteral("预设")));
     m_presetBox = new QComboBox;
+    m_presetModel = new QStandardItemModel(m_presetBox);
+    m_presetBox->setModel(m_presetModel);
     m_presetBox->setToolTip(QStringLiteral(
-        "uuu 内置脚本（用 uuu -bshow 取正文），加程序目录 presets/ 下的 .uuu。"));
+        "只列 presets/ 目录下的 .uuu / .lst 模板（数据目录 + exe 同目录）。"));
     presetRow->addWidget(m_presetBox, 1);
     m_presetReloadBtn = new QPushButton(QStringLiteral("刷新"));
     presetRow->addWidget(m_presetReloadBtn);
+    // 新人不知道 DTB 怎么选：一键跳到「功能说明」的设备树条目。
+    auto* presetDocBtn = new QPushButton(QStringLiteral("说明"));
+    presetDocBtn->setToolTip(QStringLiteral("看「定制脚本」说明（含设备树 DTB）"));
+    presetRow->addWidget(presetDocBtn);
     presetLeftLayout->addLayout(presetRow);
 
     auto presetParamBox = new QGroupBox(QStringLiteral("参数"));
@@ -599,41 +810,79 @@ void MainWindow::buildUi()
     presetLeftLayout->addWidget(presetParamBox, 1);
 
     auto presetHint = new QLabel(QStringLiteral(
-        "没有 [默认值] 的是可选（点「选择…」）；"
-        "有 [默认值] 的灰显，脚本里带默认值，不传参。"));
+        "参数不会填？点上方「说明」看「定制脚本」。"));
     presetHint->setWordWrap(true);
     presetHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     presetLeftLayout->addWidget(presetHint);
+
+    m_presetDipHint = new QLabel;
+    m_presetDipHint->setWordWrap(true);
+    m_presetDipHint->setTextFormat(Qt::RichText);
+    m_presetDipHint->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    m_presetDipHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+    connect(m_presetDipHint, &QLabel::linkActivated, this,
+            [this](const QString&) { showGuideTopic(QStringLiteral("串口")); });
+    presetLeftLayout->addWidget(m_presetDipHint);
 
     auto presetActions = new QHBoxLayout;
     m_presetFlashBtn = new QPushButton(QStringLiteral("用生成的脚本烧录"));
     m_presetFlashBtn->setObjectName(QStringLiteral("startButton"));
     m_presetFlashBtn->setMinimumHeight(40);
-    m_presetSaveBtn = new QPushButton(QStringLiteral("保存脚本…"));
+    m_presetSaveBtn = new QPushButton(QStringLiteral("导出脚本…"));
+    m_presetSaveBtn->setToolTip(QStringLiteral("导出可直接运行的脚本（已写入笔记本路径）"));
+    m_presetImportBtn = new QPushButton(QStringLiteral("导入脚本烧录…"));
+    m_presetImportBtn->setToolTip(QStringLiteral("选一个 .lst 直接烧录，不用填参数"));
     presetActions->addWidget(m_presetFlashBtn, 1);
     presetActions->addWidget(m_presetSaveBtn);
+    presetActions->addWidget(m_presetImportBtn);
     presetLeftLayout->addLayout(presetActions);
-    presetLayout->addWidget(presetLeft, 1);
+    presetLayout->addWidget(presetLeft);
 
     auto previewBox = new QGroupBox(QStringLiteral("脚本预览"));
     previewBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     auto previewLayout = new QVBoxLayout(previewBox);
+    auto previewHead = new QHBoxLayout;
+    previewHead->setSpacing(6);
+    previewHead->addWidget(new QLabel(QStringLiteral("生成脚本（可手动编辑非路径行）")));
+    m_presetEditedLabel = new QLabel;
+    m_presetEditedLabel->setStyleSheet(QStringLiteral("color:#b54708;font-weight:600;"));
+    previewHead->addWidget(m_presetEditedLabel);
+    previewHead->addStretch(1);
+    previewLayout->addLayout(previewHead);
     m_presetPreview = new QPlainTextEdit;
-    m_presetPreview->setReadOnly(true);
+    m_presetPreview->setReadOnly(false);
     m_presetPreview->setStyleSheet(
-        QStringLiteral("font-family:Menlo,Consolas,monospace;font-size:13px;"));
+        QStringLiteral("font-family:Consolas,\"Microsoft YaHei UI\",monospace;font-size:13px;"));
     previewLayout->addWidget(m_presetPreview, 1);
-    m_presetCommand = new QLabel;
-    m_presetCommand->setWordWrap(true);
-    m_presetCommand->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-    previewLayout->addWidget(m_presetCommand);
+    // 预览区手动编辑：标记「*已手动编辑」，烧录/导出用改后的脚本。
+    connect(m_presetPreview, &QPlainTextEdit::textChanged, this, [this] {
+        if (m_updatingPreview)
+            return;
+        if (!m_presetEdited) {
+            m_presetEdited = true;
+            if (m_presetEditedLabel)
+                m_presetEditedLabel->setText(QStringLiteral("*已手动编辑"));
+        }
+    });
     presetLayout->addWidget(previewBox, 1);
+
+    // 参数多时整页滚动：窗口变小也不会把各模块挤在一起。
+    auto presetScroll = new QScrollArea;
+    presetScroll->setWidgetResizable(true);
+    presetScroll->setFrameShape(QFrame::NoFrame);
+    presetScroll->setWidget(presetCols);
+    presetScroll->setMinimumHeight(320);
+    presetTabLayout->addWidget(presetScroll, 1);
 
     connect(m_presetBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &MainWindow::onPresetChanged);
     connect(m_presetReloadBtn, &QPushButton::clicked, this, &MainWindow::reloadPresets);
     connect(m_presetFlashBtn, &QPushButton::clicked, this, &MainWindow::flashPreset);
     connect(m_presetSaveBtn, &QPushButton::clicked, this, &MainWindow::savePresetScript);
+    connect(m_presetImportBtn, &QPushButton::clicked, this, &MainWindow::importPresetScript);
+    connect(presetDocBtn, &QPushButton::clicked, this, [this] {
+        showGuideTopic(QStringLiteral("定制脚本"));
+    });
     m_tabs->addTab(m_presetTab, QStringLiteral("定制脚本"));
 
     m_guideTab = new QWidget;
@@ -649,11 +898,14 @@ void MainWindow::buildUi()
         QStringLiteral("启动镜像"),
         QStringLiteral("FAT 写入"),
         QStringLiteral("脚本"),
+        QStringLiteral("定制脚本"),
+        QStringLiteral("设备树 DTB"),
         QStringLiteral("启动介质"),
         QStringLiteral("并行烧录"),
         QStringLiteral("i.MX 8 / 9"),
         QStringLiteral("读回校验"),
         QStringLiteral("重启设备"),
+        QStringLiteral("串口"),
         QStringLiteral("本机 API"),
     });
     m_guideCard = new QGroupBox;
@@ -678,8 +930,129 @@ void MainWindow::buildUi()
     m_guideList->setCurrentRow(0);
     m_tabs->addTab(m_guideTab, QStringLiteral("功能说明"));
 
-    root->addWidget(m_tabs, 3);
-    root->addWidget(logBox, 2);
+    // 串口：板子的 DEBUG UART。uuu 只看得见 USB 阶段，SPL 起不来时原因只在串口上；
+    // 板子没进 Fastboot 时 uuu 也发不出命令，得从串口进 U-Boot 控制台。
+    m_serialTab = new QWidget;
+    auto serialLayout = new QVBoxLayout(m_serialTab);
+    serialLayout->setContentsMargins(8, 8, 8, 8);
+    serialLayout->setSpacing(8);
+
+    // 板型：串口页独立选板子（跨芯片按芯片分组列出全部板型），
+    // 调试口与拨码提示按这块板子来；不影响烧录页的目标。
+    auto serialBoardRow = new QHBoxLayout;
+    serialBoardRow->setSpacing(6);
+    serialBoardRow->addWidget(new QLabel(QStringLiteral("板型")));
+    m_serialBoardBox = new QComboBox;
+    m_serialBoardBox->setMinimumWidth(240);
+    m_serialBoardModel = new QStandardItemModel(m_serialBoardBox);
+    m_serialBoardBox->setModel(m_serialBoardModel);
+    serialBoardRow->addWidget(m_serialBoardBox);
+    serialLayout->addLayout(serialBoardRow);
+    connect(m_serialBoardBox, &QComboBox::currentIndexChanged, this,
+            &MainWindow::onSerialBoardChanged);
+
+    // 调试口与拨码提示跟着「板型」走，紧挨着放，别隔一大截。
+    m_serialHint = new QLabel;
+    m_serialHint->setWordWrap(true);
+    m_serialHint->setTextFormat(Qt::RichText);
+    m_serialHint->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    connect(m_serialHint, &QLabel::linkActivated, this,
+            [this](const QString&) { showGuideTopic(QStringLiteral("串口")); });
+    serialLayout->addWidget(m_serialHint);
+
+    auto serialTop = new QHBoxLayout;
+    serialTop->setSpacing(6);
+    serialTop->addWidget(new QLabel(QStringLiteral("端口")));
+    m_serialPortBox = new QComboBox;
+    m_serialPortBox->setMinimumWidth(220);
+    serialTop->addWidget(m_serialPortBox, 1);
+    m_serialRefreshBtn = new QPushButton(QStringLiteral("刷新"));
+    m_serialRefreshBtn->setToolTip(QStringLiteral("重新枚举 COM 口（插拔调试线后点一下）"));
+    serialTop->addWidget(m_serialRefreshBtn);
+    serialTop->addWidget(new QLabel(QStringLiteral("波特率")));
+    m_serialBaudBox = new QComboBox;
+    m_serialBaudBox->setEditable(true);
+    m_serialBaudBox->setMinimumWidth(96);
+    m_serialBaudBox->addItems({QStringLiteral("115200"), QStringLiteral("921600"),
+                               QStringLiteral("460800"), QStringLiteral("230400"),
+                               QStringLiteral("57600"), QStringLiteral("38400"),
+                               QStringLiteral("19200"), QStringLiteral("9600"),
+                               QStringLiteral("1500000")});
+    serialTop->addWidget(m_serialBaudBox);
+    m_serialOpenBtn = new QPushButton(QStringLiteral("打开串口"));
+    serialTop->addWidget(m_serialOpenBtn);
+    m_serialStatus = new QLabel;
+    serialTop->addWidget(m_serialStatus);
+    serialTop->addStretch(1);
+    auto serialClearBtn = new QPushButton(QStringLiteral("清空"));
+    auto serialExportBtn = new QPushButton(QStringLiteral("导出"));
+    serialTop->addWidget(serialClearBtn);
+    serialTop->addWidget(serialExportBtn);
+    serialLayout->addLayout(serialTop);
+
+    // 板子状态：从串口输出识别（进了 U-Boot / Linux / 登录界面），直接在页面上显示。
+    m_serialStateLabel = new QLabel;
+    m_serialStateLabel->setWordWrap(true);
+    m_serialStateLabel->setStyleSheet(QStringLiteral("color:#175cd3;font-weight:600;"));
+    serialLayout->addWidget(m_serialStateLabel);
+
+    m_serialView = new QPlainTextEdit;
+    m_serialView->setReadOnly(true);
+    m_serialView->setMinimumHeight(120);
+    m_serialView->setMaximumBlockCount(20000);
+    m_serialView->setStyleSheet(QStringLiteral(
+        "font-family:Consolas,\"Microsoft YaHei UI\",monospace;font-size:13px;"));
+    serialLayout->addWidget(m_serialView, 1);
+
+    auto serialSendRow = new QHBoxLayout;
+    serialSendRow->setSpacing(6);
+    serialSendRow->addWidget(new QLabel(QStringLiteral("发送")));
+    m_serialSendEdit = new QLineEdit;
+    m_serialSendEdit->setPlaceholderText(
+        QStringLiteral("U-Boot 命令，如 mmc list / mmc info / env info"));
+    serialSendRow->addWidget(m_serialSendEdit, 1);
+    m_serialEndBox = new QComboBox;
+    m_serialEndBox->addItems({QStringLiteral("CR"), QStringLiteral("LF"),
+                              QStringLiteral("CR+LF"), QStringLiteral("无")});
+    serialSendRow->addWidget(m_serialEndBox);
+    m_serialSendBtn = new QPushButton(QStringLiteral("发送"));
+    serialSendRow->addWidget(m_serialSendBtn);
+    serialLayout->addLayout(serialSendRow);
+
+    connect(m_serialRefreshBtn, &QPushButton::clicked, this, &MainWindow::refreshSerialPorts);
+    connect(m_serialPortBox, &QComboBox::currentIndexChanged, this, &MainWindow::updateSerialHint);
+    connect(m_serialOpenBtn, &QPushButton::clicked, this, &MainWindow::toggleSerial);
+    connect(m_serialSendBtn, &QPushButton::clicked, this, &MainWindow::sendSerial);
+    connect(m_serialSendEdit, &QLineEdit::returnPressed, this, &MainWindow::sendSerial);
+    connect(serialClearBtn, &QPushButton::clicked, m_serialView, &QPlainTextEdit::clear);
+    connect(serialExportBtn, &QPushButton::clicked, this, &MainWindow::exportSerial);
+    connect(&m_serial, &SerialConsole::received, this, &MainWindow::onSerialReceived);
+    connect(&m_serial, &SerialConsole::opened, this, [this](const QString& port, int baud) {
+        m_serialStatus->setText(QStringLiteral("已打开 %1 @ %2").arg(port).arg(baud));
+        m_serialOpenBtn->setText(QStringLiteral("关闭串口"));
+        // 新开一路串口：状态重新识别，别沿用上一次的。
+        m_serialBoardState = SerialConsole::BoardState::Unknown;
+        m_serialMedium = SerialConsole::BootMedium::Unknown;
+        updateSerialStateLabel();
+        // 波特率填了非标准值时实际按 115200 打开：把框里改回真实值，别让显示和实际不一致。
+        m_serialBaudBox->setCurrentText(QString::number(baud));
+        m_tasks.config().setSerialPort(port);
+        m_tasks.config().setSerialBaud(baud);
+    });
+    connect(&m_serial, &SerialConsole::closed, this, [this] {
+        m_serialStatus->setText(QStringLiteral("已关闭"));
+        m_serialOpenBtn->setText(QStringLiteral("打开串口"));
+        updateSerialStateLabel();
+    });
+    connect(&m_serial, &SerialConsole::failed, this, [this](const QString& message) {
+        m_serialStatus->setText(QStringLiteral("串口错误"));
+        onSerialReceived(QStringLiteral("[串口] %1\n").arg(message));
+    });
+
+    m_tabs->addTab(m_serialTab, QStringLiteral("串口"));
+    m_tabs->addTab(logTab, QStringLiteral("命令行输出"));
+
+    root->addWidget(m_tabs, 1);
 }
 
 void MainWindow::showGuide(int index)
@@ -737,6 +1110,65 @@ void MainWindow::showGuide(int index)
          "操作\n"
          "常规流程不用改；特殊流程（如 NAND 整包 UBI）才在「脚本」行改。",
          0, "打开烧录"},
+        {"定制脚本",
+         "用途\n"
+         "按脚本模板烧录：选预设 → 填参数 → 生成脚本 → 直接烧录。\n\n"
+         "面板怎么用\n"
+         "1. 「预设」下拉选一个模板（按分组：整卡烧录 / 单分区更新 / 示例模板）。\n"
+         "2. 每行一个参数，标签是中文说明，必填的带红色 *。\n"
+         "3. 文件参数点「选择…」选文件，也可直接输路径；\n"
+         "   灰框是固定值，勾「解锁修改」才能改；\n"
+         "   下拉框可选，随上面的选择自动显隐。\n"
+         "4. 右侧预览是生成的脚本，可手动编辑非路径行；\n"
+         "   标题旁出现「*已手动编辑」后，烧录 / 导出用改后的脚本。\n\n"
+         "参数说明\n"
+         "· 引导镜像文件：imx-boot / flash.bin，启动用的引导镜像。\n"
+         "· 系统整卡镜像：.wic / .wic.zst / .wic.bz2，整卡系统镜像。\n"
+         "· eMMC 控制器总线号：i.MX95/93 eMMC=0、SD=1；i.MX8MP eMMC=2。\n"
+         "· eMMC Boot ACK 配置位：一般填 0。\n"
+         "· 目标介质：整卡烧录选 eMMC 或 SD 卡，须与拨码一致。\n"
+         "· 启动分区号：内核 / DTB 所在的 FAT32 分区，Yocto 默认第 1 分区。\n"
+         "· 目标设备树 / 本地 DTB 文件：见「设备树 DTB」条目。\n\n"
+         "设备树（DTB）\n"
+         "「DTB 生效方式」两种：\n"
+         "· 修改 U-Boot 环境变量（默认）：把 fdtfile 改成镜像里已有的 DTB 名，\n"
+         "  不用准备文件，最常用。\n"
+         "· 写入外部 DTB 文件：你有新的 DTB 时，写进启动分区 FAT 再设 fdtfile；\n"
+         "  需要在「本地 DTB 文件」选一个 .dtb。\n"
+         "选「修改 U-Boot 环境变量」后，下方才出现「目标设备树」下拉，挑对应板型的那个。\n\n"
+         "导出 / 导入\n"
+         "· 「导出脚本…」把生成的脚本存成文件，路径已写死，可直接 uuu -b 脚本.lst 跑。\n"
+         "· 「导入脚本烧录…」选一个 .lst 直接烧录，不用填表单。\n\n"
+         "手动命令\n"
+         "「命令行输出」标签页下有「手动命令」输入框：设备停在 Fastboot 时，\n"
+         "可手动发一条 U-Boot 命令（如 saveenv / env default -a / mmc dev 0）。\n"
+         "自动烧录失败时也能用它手动补救；失败原因会自动分析并写进日志。\n\n"
+         "操作\n"
+         "1. 「用生成的脚本烧录」直接烧；或「导出脚本…」导出给客户。\n"
+         "2. 参数没填会提示；必填带 * 。",
+         1, "打开定制脚本"},
+        {"设备树 DTB",
+         "何时需要\n"
+         "一份 BSP 镜像里带多个板子的 DTB。烧完整卡后，板子的 U-Boot 要知道用哪个\n"
+         "设备树文件启动内核，靠环境变量 fdtfile 指定。本程序在\n"
+         "「定制脚本」页选好后跟着写入。\n\n"
+         "修改 U-Boot 环境变量（默认）\n"
+         "只把 fdtfile 改成镜像里已有的 DTB 名（setenv fdtfile xxx.dtb + saveenv）。\n"
+         "镜像里自带这些 DTB，不用你准备文件，最常用。\n\n"
+         "写入外部 DTB 文件\n"
+         "你自己有新的 DTB，就把它写进启动分区的 FAT（fatwrite）再设 fdtfile。\n"
+         "需要在「定制脚本」页「本地 DTB 文件」选一个 .dtb。\n\n"
+         "怎么选\n"
+         "先在「DTB 生效方式」里选一种：选「修改 U-Boot 环境变量」时，下方才出现「目标设备树」下拉，挑镜像里对应板型的那个。\n\n"
+         "各选项含义（以 i.MX95 为例）\n"
+         "· imx95-19x19-evk.dtb：基础板，什么都不插（默认，最常用）。\n"
+         "· imx95-19x19-evk-adv7535.dtb：插了 ADV7535 子卡（MIPI DSI 转 HDMI 输出）。\n"
+         "· imx95-19x19-evk-boe-wxga-lvds-panel.dtb：接了 BOE WXGA LVDS 液晶屏。\n"
+         "· imx95-19x19-evk-ap1302.dtb：接了 AP1302 摄像头（MIPI CSI）。\n"
+         "选错外设对应的 DTB 就不工作。i.MX93 / i.MX8M 同理（基础板 / LVDS 屏 / 摄像头 / 不同板型）。\n\n"
+         "操作\n"
+         "在「定制脚本」页的参数区设；不懂就点该页的「说明」按钮。",
+         1, "打开定制脚本"},
         {"启动介质",
          "可选\n"
          "SD 卡、eMMC、NAND、QSPI NOR、SPI NAND、NVMe。须与启动拨码一致。\n\n"
@@ -778,6 +1210,19 @@ void MainWindow::showGuide(int index)
          "操作\n"
          "在「烧录」页的「烧录任务」里执行「重启设备」。",
          0, "打开烧录"},
+        {"串口",
+         "用途\n"
+         "看板子的 DEBUG UART：启动日志、U-Boot 提示、内核报错。\n\n"
+         "为什么需要\n"
+         "uuu 只看得见 USB 阶段。SDPS 下载到 100% 后设备没重新枚举时，原因只打在\n"
+         "串口上；设备没进 Fastboot 时 uuu 也发不出命令。\n\n"
+         "操作\n"
+         "1. 调试 USB 线插到板子的 DEBUG UART 口，装好驱动后在设备管理器看 COM 号。\n"
+         "2. 点「刷新」列出 COM 口，选中调试口，波特率 115200，点「打开串口」。\n"
+         "3. 上电看启动日志；要进 U-Boot 时在倒计时结束前按 Ctrl+C，\n"
+         "   然后在「发送」里输入 mmc list / mmc info / env info / mmc erase 等命令。\n"
+         "4. 日志可「导出」，下次打开会带出上次的端口与波特率。",
+         2, "打开串口"},
         {"本机 API",
          "监听\n"
          "127.0.0.1，仅本机。\n\n"
@@ -803,6 +1248,11 @@ void MainWindow::showGuide(int index)
             ? QStringLiteral("\n\n现在的地址：http://127.0.0.1:%1").arg(m_api->port())
             : QStringLiteral("\n\n这次启动没有打开接口。");
     }
+    if (QString::fromUtf8(item.title) == QStringLiteral("串口")) {
+        const QString dip = serialDipGuide(activeBoard());
+        if (!dip.isEmpty())
+            how += QStringLiteral("\n\n串口没输出\n%1").arg(dip);
+    }
     m_guideHow->setPlainText(how);
     m_guideTarget = item.target;
     m_guideGo->setVisible(item.target >= 0);
@@ -810,8 +1260,34 @@ void MainWindow::showGuide(int index)
         m_guideGo->setText(QString::fromUtf8(item.go));
 }
 
+// 跳到「功能说明」的某个条目（按标题名找）。
+void MainWindow::showGuideTopic(const QString& title)
+{
+    if (!m_guideList || !m_tabs || !m_guideTab)
+        return;
+    for (int i = 0; i < m_guideList->count(); ++i) {
+        if (m_guideList->item(i)->text() == title) {
+            m_guideList->setCurrentRow(i);
+            break;
+        }
+    }
+    m_tabs->setCurrentWidget(m_guideTab);
+}
+
 void MainWindow::openGuideTarget()
 {
+    // 设备树 DTB / 定制脚本条目回「定制脚本」页，串口回「串口」页，其它回「烧录」页。
+    const QString topic = m_guideList && m_guideList->currentItem()
+        ? m_guideList->currentItem()->text() : QString();
+    if (topic == QStringLiteral("串口") && m_serialTab) {
+        m_tabs->setCurrentWidget(m_serialTab);
+        return;
+    }
+    if ((topic == QStringLiteral("设备树 DTB") || topic == QStringLiteral("定制脚本"))
+        && m_presetTab) {
+        m_tabs->setCurrentWidget(m_presetTab);
+        return;
+    }
     if (m_flashTab)
         m_tabs->setCurrentWidget(m_flashTab);
 }
@@ -823,6 +1299,19 @@ void MainWindow::loadSettings()
     m_linuxEdit->setText(config.linuxImagePath());
     if (m_autoVerify)
         m_autoVerify->setChecked(config.verifyAfterFlash());
+    // 串口：带出上次用的端口与波特率；波特率不是常用值时落回 115200（填错只会收到乱码）。
+    if (m_serialBaudBox) {
+        const int saved = SerialConsole::isStandardBaud(config.serialBaud())
+            ? config.serialBaud() : 115200;
+        const QString baud = QString::number(saved);
+        const int at = m_serialBaudBox->findText(baud);
+        if (at >= 0)
+            m_serialBaudBox->setCurrentIndex(at);
+        else
+            m_serialBaudBox->setEditText(baud);
+    }
+    refreshSerialPorts();
+    refreshSerialBoards();
 }
 
 void MainWindow::saveFiles()
@@ -871,6 +1360,12 @@ void MainWindow::startFlash()
 {
     if (!confirmMixedChips())
         return;
+    // 引导镜像 / 整卡镜像填反了：uuu 只会报「等待 Fastboot 超时」，这里直接拦下来。
+    const QString swapped = swappedFilesWarning(m_bootEdit->text(), m_linuxEdit->text());
+    if (!swapped.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("文件可能填反了"), swapped);
+        return;
+    }
     FlashRequest request;
     request.bootloaderPath = m_bootEdit->text();
     request.linuxImagePath = m_linuxEdit->text();
@@ -939,18 +1434,31 @@ static QString findUuuExe(const QString& override)
     return QStandardPaths::findExecutable(name);
 }
 
-// 取 uuu 内置脚本正文（uuu -bshow <名字>，不需要板子）。从 uuu_version 开始截，去掉设备表前缀。
-static QString builtinScript(const QString& exe, const QString& name)
+// 文件对话框起始目录：当前值所在目录 → 「下载」→ 上次目录 → 主目录。
+QString MainWindow::browseStartDir(const QString& current)
 {
-    if (exe.isEmpty())
-        return QString();
-    QProcess proc;
-    proc.start(exe, {QStringLiteral("-bshow"), name});
-    if (!proc.waitForFinished(5000))
-        return QString();
-    const QString text = QString::fromUtf8(proc.readAllStandardOutput());
-    const int at = text.indexOf(QStringLiteral("uuu_version"));
-    return at >= 0 ? text.mid(at) : QString();
+    if (!current.isEmpty()) {
+        const QString dir = QFileInfo(current).absolutePath();
+        if (QFileInfo::exists(dir))
+            return dir;
+    }
+    const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (!downloads.isEmpty() && QFileInfo::exists(downloads))
+        return downloads;
+    const QString last = m_tasks.config().lastDir();
+    if (!last.isEmpty() && QFileInfo::exists(last))
+        return last;
+    return QDir::homePath();
+}
+
+// 预设下拉当前选中的预设下标：下拉里有分组标题行，
+// 不能直接用 currentIndex()（那是行号）。
+int MainWindow::currentPresetIndex() const
+{
+    if (!m_presetBox)
+        return -1;
+    const QVariant data = m_presetBox->currentData();
+    return data.isValid() ? data.toInt() : -1;
 }
 
 // 预设目录：数据目录 presets/，客户自己丢 .uuu / .lst 进去。
@@ -961,51 +1469,96 @@ QString MainWindow::presetDir() const
     return dir;
 }
 
-// 刷新预设：uuu 内置脚本 + presets/ 目录下的 *.uuu / *.lst。
+// 刷新预设：只列 presets/ 目录下的 *.uuu / *.lst（数据目录 + exe 同目录）。
 void MainWindow::reloadPresets()
 {
     if (!m_presetBox)
         return;
-    const QString exe = findUuuExe(m_tasks.config().uuuPath());
-    const QStringList builtins = {
-        QStringLiteral("sd_all"), QStringLiteral("emmc_all"), QStringLiteral("nand"),
-        QStringLiteral("qspi"), QStringLiteral("spi_nand"), QStringLiteral("nvme_all"),
-        QStringLiteral("fat_write")};
     QVector<ScriptPreset::Preset> presets;
-    for (const QString& name : builtins) {
-        const QString text = builtinScript(exe, name);
-        if (text.isEmpty())
-            continue;
-        ScriptPreset::Preset preset = ScriptPreset::parsePreset(name, text);
-        preset.title = QStringLiteral("内置：%1").arg(name);
-        presets.push_back(preset);
-    }
-    const QVector<ScriptPreset::Preset> files = ScriptPreset::loadDir(presetDir());
-    for (const ScriptPreset::Preset& preset : files)
-        presets.push_back(preset);
-    // 随程序打包的示例（exe 同目录 presets/）。
+    QStringList seen;   // 已收录的 id，去重用
+    // 数据目录 + 随程序打包的示例（exe 同目录 presets/）。
+    QStringList dirs{presetDir()};
     const QString shipped = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("presets"));
-    if (QDir(shipped).exists()) {
-        const QVector<ScriptPreset::Preset> shippedPresets = ScriptPreset::loadDir(shipped);
-        for (const ScriptPreset::Preset& preset : shippedPresets)
+    // 两个目录其实是同一个时（默认都在程序目录）只扫一次，否则同名脚本会重复列出。
+    if (QDir(shipped).exists()
+        && QFileInfo(shipped).canonicalFilePath() != QFileInfo(presetDir()).canonicalFilePath())
+        dirs << shipped;
+    for (const QString& dir : dirs) {
+        const QVector<ScriptPreset::Preset> found = ScriptPreset::loadDir(dir);
+        for (const ScriptPreset::Preset& preset : found) {
+            // 同名（同 id）只保留先扫到的那个：数据目录优先。
+            if (seen.contains(preset.id))
+                continue;
+            seen.push_back(preset.id);
             presets.push_back(preset);
+        }
     }
     m_presets = presets;
 
     const QSignalBlocker blocker(m_presetBox);
-    m_presetBox->clear();
-    for (int i = 0; i < m_presets.size(); ++i)
-        m_presetBox->addItem(m_presets.at(i).title, i);
-    if (m_presetBox->count() > 0)
-        m_presetBox->setCurrentIndex(0);
-    onPresetChanged(m_presetBox->currentIndex());
+    m_presetModel->clear();
+    // 按 `# @group` 分组：每组一行灰色标题（不可选），下面列该组预设。
+    QStringList groups;
+    for (const ScriptPreset::Preset& preset : m_presets) {
+        const QString group = preset.group.isEmpty()
+            ? QStringLiteral("其它") : preset.group;
+        if (!groups.contains(group))
+            groups.push_back(group);
+    }
+    int firstPresetRow = -1;
+    for (const QString& group : groups) {
+        auto* header = new QStandardItem(group);
+        header->setFlags(Qt::NoItemFlags);
+        header->setForeground(QBrush(QColor(QStringLiteral("#667085"))));
+        QFont headerFont = font();
+        headerFont.setBold(true);
+        header->setFont(headerFont);
+        m_presetModel->appendRow(header);
+        for (int i = 0; i < m_presets.size(); ++i) {
+            const ScriptPreset::Preset& preset = m_presets.at(i);
+            const QString g = preset.group.isEmpty()
+                ? QStringLiteral("其它") : preset.group;
+            if (g != group)
+                continue;
+            // `# @draft`：未真机验证的模板，标题标注「需验证」。
+            const QString title = preset.draft
+                ? preset.title + QStringLiteral("（需验证）") : preset.title;
+            auto* item = new QStandardItem(title);
+            item->setData(i, Qt::UserRole);
+            m_presetModel->appendRow(item);
+            if (firstPresetRow < 0)
+                firstPresetRow = item->row();
+        }
+    }
+    if (firstPresetRow >= 0)
+        m_presetBox->setCurrentIndex(firstPresetRow);
+    onPresetChanged(currentPresetIndex());
 }
 
 void MainWindow::onPresetChanged(int index)
 {
     Q_UNUSED(index);
+    m_presetEdited = false;
+    if (m_presetEditedLabel)
+        m_presetEditedLabel->clear();
+    updatePresetDipHint();
     rebuildPresetParams();
     updatePresetPreview();
+}
+
+// 参数标签：用 `|` 后面的中文说明（面向用户，不显示脚本里的占位符名），
+// 必填项加红色 `*`；鼠标悬停显示完整说明。
+static QLabel* presetParamLabel(const ScriptPreset::Param& param)
+{
+    const QString desc = param.description.isEmpty() ? param.name : param.description;
+    QString text = QStringLiteral("<span>%1</span>").arg(desc.toHtmlEscaped());
+    if (param.required)
+        text += QStringLiteral(" <span style=\"color:#b42318;\">*</span>");
+    auto* label = new QLabel;
+    label->setTextFormat(Qt::RichText);
+    label->setText(text);
+    label->setToolTip(ScriptPreset::paramSummary(param));
+    return label;
 }
 
 // 参数表：有默认值 → 灰显只读；无默认值 → 可填 + 「选择…」。
@@ -1016,21 +1569,131 @@ void MainWindow::rebuildPresetParams()
     while (m_presetParamForm->rowCount() > 0)
         m_presetParamForm->removeRow(0);
     m_presetEdits.clear();
+    m_presetCombos.clear();
+    m_presetFields.clear();
 
-    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    const int index = m_presetBox ? currentPresetIndex() : -1;
     if (index < 0 || index >= m_presets.size())
         return;
     const ScriptPreset::Preset& preset = m_presets.at(index);
+    // 上次填过的值（按预设记忆）：自动带出，省得每次重选 loader / wic。
+    const QMap<QString, QString> saved = m_tasks.config().presetValues(preset.id);
 
     for (const ScriptPreset::Param& param : preset.params) {
+        // 标签用中文说明（必填加 `*`）。
+        auto* label = presetParamLabel(param);
+        // 下拉枚举 / 方式选择：QComboBox，值写进脚本。
+        if (ScriptPreset::isChoice(param)) {
+            auto* combo = new QComboBox;
+            combo->setToolTip(ScriptPreset::paramSummary(param));
+            for (const ScriptPreset::Option& opt : param.options)
+                combo->addItem(opt.label.isEmpty() ? opt.value : opt.label, opt.value);
+            // 设备树下拉：板型配置里记了本板默认 DTB（b*.dtb）时，排到最前并默认选中，
+            // 免得选了 FRDM 板却默认成 EVK 的 DTB。用 SoC 前缀（imx8mp / imx93 …）
+            // 判断该 DTB 属不属于当前预设，避免把别的芯片的 DTB 塞进来。
+            const BoardProfile board = activeBoard();
+            bool isDtb = !param.options.isEmpty();
+            for (const ScriptPreset::Option& opt : param.options) {
+                if (!opt.value.endsWith(QStringLiteral(".dtb"))) {
+                    isDtb = false;
+                    break;
+                }
+            }
+            const auto socToken = [](const QString& dtb) {
+                const int dash = dtb.indexOf(QLatin1Char('-'));
+                return dash > 0 ? dtb.left(dash) : dtb;
+            };
+            const bool boardDtbFits = isDtb && !board.dtb.isEmpty()
+                && !param.options.isEmpty()
+                && socToken(board.dtb) == socToken(param.options.first().value);
+            if (boardDtbFits) {
+                const int at = combo->findData(board.dtb);
+                if (at >= 0)
+                    combo->removeItem(at);
+                combo->insertItem(0, QStringLiteral("%1（本板）").arg(board.dtb), board.dtb);
+            }
+
+            // 选中优先级：本板默认 DTB > 上次记忆 > 预设里的默认值。
+            // 本板默认放最前，免得选了 FRDM 板却因上次记忆落回 EVK 的 DTB。
+            int want = -1;
+            if (param.hasDefault && !param.value.isEmpty())
+                want = combo->findData(param.value);
+            if (saved.contains(param.name)) {
+                const int at = combo->findData(saved.value(param.name));
+                if (at >= 0)
+                    want = at;
+            }
+            if (boardDtbFits) {
+                const int at = combo->findData(board.dtb);
+                if (at >= 0)
+                    want = at;
+            }
+            if (want >= 0)
+                combo->setCurrentIndex(want);
+            connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                    this, [this] { onPresetFormChanged(); updateUi(); });
+            m_presetParamForm->addRow(label, combo);
+            m_presetEdits.push_back(nullptr);
+            m_presetCombos.push_back(combo);
+            m_presetFields.push_back(combo);
+            continue;
+        }
         auto* edit = new QLineEdit;
+        // 输入框提示面向用户：文件参数提示「请选择文件」，不显示脚本占位符名。
+        edit->setPlaceholderText(ScriptPreset::isFilePath(param)
+            ? QStringLiteral("请选择文件") : QStringLiteral("请输入"));
         edit->setToolTip(ScriptPreset::paramSummary(param));
-        if (!param.editable) {
-            edit->setText(param.value);
+        // 预设记忆：上次填过的文件路径自动带出；这个预设还没填过时，
+        // 用烧录页最近一次用的路径兜底（按名字/说明判断是引导还是整卡镜像）。
+        if (saved.contains(param.name)) {
+            edit->setText(saved.value(param.name));
+        } else if (ScriptPreset::isFilePath(param) && param.value.isEmpty()) {
+            const QString key =
+                (param.name + QLatin1Char(' ') + param.description).toLower();
+            const bool boot = key.contains(QStringLiteral("boot"))
+                || key.contains(QStringLiteral("引导")) || key.contains(QStringLiteral("flash"));
+            const bool image = key.contains(QStringLiteral("image"))
+                || key.contains(QStringLiteral("整卡")) || key.contains(QStringLiteral("系统"));
+            const AppConfig& cfg = m_tasks.config();
+            if (boot && !image)
+                edit->setText(cfg.bootloaderPath());
+            else if (image && !boot)
+                edit->setText(cfg.linuxImagePath());
+        }
+        // `kind: const`：灰显只读，勾选「解锁修改」后可编辑。
+        if (param.kind == ScriptPreset::Kind::Const) {
+            edit->setText(saved.value(param.name, param.value));
             edit->setReadOnly(true);
             edit->setEnabled(false);
-            m_presetParamForm->addRow(param.name, edit);
+            auto* row = new QWidget;
+            auto* rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(0, 0, 0, 0);
+            rowLayout->setSpacing(6);
+            rowLayout->addWidget(edit, 1);
+            auto* unlock = new QCheckBox(QStringLiteral("解锁修改"));
+            rowLayout->addWidget(unlock);
+            connect(unlock, &QCheckBox::toggled, this, [edit](bool on) {
+                edit->setReadOnly(!on);
+                edit->setEnabled(on);
+            });
+            connect(edit, &QLineEdit::textChanged, this, [this] {
+                onPresetFormChanged();
+                updateUi();
+            });
+            m_presetParamForm->addRow(label, row);
             m_presetEdits.push_back(edit);
+            m_presetCombos.push_back(nullptr);
+            m_presetFields.push_back(row);
+            continue;
+        }
+        if (!param.editable) {
+            edit->setText(saved.value(param.name, param.value));
+            edit->setReadOnly(true);
+            edit->setEnabled(false);
+            m_presetParamForm->addRow(label, edit);
+            m_presetEdits.push_back(edit);
+            m_presetCombos.push_back(nullptr);
+            m_presetFields.push_back(edit);
             continue;
         }
         auto* row = new QWidget;
@@ -1042,19 +1705,23 @@ void MainWindow::rebuildPresetParams()
         browse->setToolTip(QStringLiteral("选择文件（也可直接输入路径）"));
         rowLayout->addWidget(browse);
         connect(browse, &QPushButton::clicked, this, [this, edit] {
-            const QString start = edit->text().isEmpty()
-                ? m_tasks.config().lastDir() : QFileInfo(edit->text()).absolutePath();
             const QString path = QFileDialog::getOpenFileName(
-                this, QStringLiteral("选择文件"), start, QStringLiteral("所有文件 (*)"));
-            if (!path.isEmpty())
-                edit->setText(path);
+                this, QStringLiteral("选择要烧录的文件"), browseStartDir(edit->text()),
+                QStringLiteral("镜像文件 (*.bin *.wic *.wic.zst *.wic.bz2 *.img *.dtb *.ext4"
+                               " *.zst *.bz2 *.zip *.tar *.gz);;所有文件 (*)"));
+            if (path.isEmpty())
+                return;
+            edit->setText(path);
+            m_tasks.config().setLastDir(QFileInfo(path).absolutePath());
         });
         connect(edit, &QLineEdit::textChanged, this, [this] {
-            updatePresetPreview();
+            onPresetFormChanged();
             updateUi();
         });
-        m_presetParamForm->addRow(param.name, row);
+        m_presetParamForm->addRow(label, row);
         m_presetEdits.push_back(edit);
+        m_presetCombos.push_back(nullptr);
+        m_presetFields.push_back(row);
     }
     if (preset.params.isEmpty()) {
         auto* none = new QLabel(QStringLiteral("该脚本没有参数，直接烧录。"));
@@ -1063,24 +1730,75 @@ void MainWindow::rebuildPresetParams()
     }
 }
 
-// 收集当前参数值：可选参数取输入框，固定参数取默认值。
+// 单个参数当前取值：下拉取选中项，固定参数取默认值，可选参数取输入框。
+QString MainWindow::presetParamText(int index) const
+{
+    const int presetIndex = m_presetBox ? currentPresetIndex() : -1;
+    if (presetIndex < 0 || presetIndex >= m_presets.size())
+        return QString();
+    const ScriptPreset::Preset& preset = m_presets.at(presetIndex);
+    if (index < 0 || index >= preset.params.size())
+        return QString();
+    const ScriptPreset::Param& param = preset.params.at(index);
+    if (ScriptPreset::isChoice(param)) {
+        if (index < m_presetCombos.size() && m_presetCombos.at(index))
+            return m_presetCombos.at(index)->currentData().toString();
+        return param.value;
+    }
+    // 常量灰显时取默认值；解锁修改后取输入框内容。
+    if (param.kind == ScriptPreset::Kind::Const) {
+        if (index < m_presetEdits.size() && m_presetEdits.at(index))
+            return m_presetEdits.at(index)->text().trimmed();
+        return param.value;
+    }
+    if (!param.editable)
+        return param.value;
+    const QString text = index < m_presetEdits.size() && m_presetEdits.at(index)
+        ? m_presetEdits.at(index)->text().trimmed() : QString();
+    return text.isEmpty() ? param.value : text;
+}
+
+// 单个参数当前是否显示：只在 `@if` 分支里出现的参数，随 @mode 切换显隐。
+bool MainWindow::presetParamVisible(int index) const
+{
+    const int presetIndex = m_presetBox ? currentPresetIndex() : -1;
+    if (presetIndex < 0 || presetIndex >= m_presets.size())
+        return true;
+    const ScriptPreset::Preset& preset = m_presets.at(presetIndex);
+    if (index < 0 || index >= preset.params.size())
+        return true;
+    return ScriptPreset::visible(preset.params.at(index), presetValues());
+}
+
+// 按当前参数值刷新每行的显隐。
+void MainWindow::updatePresetParamVisibility()
+{
+    if (!m_presetParamForm)
+        return;
+    const int presetIndex = m_presetBox ? currentPresetIndex() : -1;
+    if (presetIndex < 0 || presetIndex >= m_presets.size())
+        return;
+    const ScriptPreset::Preset& preset = m_presets.at(presetIndex);
+    const QMap<QString, QString> values = presetValues();
+    for (int i = 0; i < preset.params.size() && i < m_presetFields.size(); ++i) {
+        QWidget* field = m_presetFields.at(i);
+        if (!field)
+            continue;
+        m_presetParamForm->setRowVisible(field,
+            ScriptPreset::visible(preset.params.at(i), values));
+    }
+}
+
+// 收集当前参数值：下拉取选中项，可选参数取输入框，固定参数取默认值。
 QMap<QString, QString> MainWindow::presetValues() const
 {
     QMap<QString, QString> values;
-    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    const int index = m_presetBox ? currentPresetIndex() : -1;
     if (index < 0 || index >= m_presets.size())
         return values;
     const ScriptPreset::Preset& preset = m_presets.at(index);
-    for (int i = 0; i < preset.params.size(); ++i) {
-        const ScriptPreset::Param& param = preset.params.at(i);
-        if (!param.editable) {
-            values.insert(param.name, param.value);
-            continue;
-        }
-        const QString text = i < m_presetEdits.size()
-            ? m_presetEdits.at(i)->text().trimmed() : QString();
-        values.insert(param.name, text.isEmpty() ? param.value : text);
-    }
+    for (int i = 0; i < preset.params.size(); ++i)
+        values.insert(preset.params.at(i).name, presetParamText(i));
     return values;
 }
 
@@ -1089,41 +1807,85 @@ void MainWindow::updatePresetPreview()
 {
     if (!m_presetPreview)
         return;
-    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    const int index = m_presetBox ? currentPresetIndex() : -1;
     if (index < 0 || index >= m_presets.size()) {
+        m_updatingPreview = true;
         m_presetPreview->clear();
-        if (m_presetCommand)
-            m_presetCommand->clear();
+        m_updatingPreview = false;
         return;
     }
     const ScriptPreset::Preset& preset = m_presets.at(index);
-    m_presetPreview->setPlainText(ScriptPreset::render(preset, presetValues()));
-    if (m_presetCommand) {
-        const QString path = QDir(QDir(m_tasks.storageDir()).filePath(QStringLiteral("scripts")))
-                                .filePath(preset.id + QStringLiteral(".lst"));
-        m_presetCommand->setText(QStringLiteral("uuu -t %1 -b %2")
-                                     .arg(m_tasks.config().timeoutSeconds())
-                                     .arg(QDir::toNativeSeparators(path)));
+    updatePresetParamVisibility();
+    // 记住这次填的值：下次选同一预设自动带出（省得每次重选 loader / wic）。
+    // 只记可见的：隐藏的参数不会把已存的值覆盖成空。
+    QMap<QString, QString> remembered;
+    for (int i = 0; i < preset.params.size(); ++i) {
+        if (!presetParamVisible(i))
+            continue;
+        remembered.insert(preset.params.at(i).name, presetParamText(i));
     }
+    m_tasks.config().setPresetValues(preset.id, remembered);
+    // 手动编辑过：保留用户改的内容，不覆盖。
+    if (!m_presetEdited) {
+        m_updatingPreview = true;
+        m_presetPreview->setPlainText(ScriptPreset::render(preset, presetValues()));
+        m_updatingPreview = false;
+    }
+}
+
+// 表单值变化：若预览被手动改过，先问是否用新值重新生成。
+void MainWindow::onPresetFormChanged()
+{
+    if (m_presetEdited) {
+        const auto choice = QMessageBox::question(this, QStringLiteral("覆盖手动编辑"),
+            QStringLiteral("脚本预览已被手动编辑，"
+                           "是否用表单值重新生成（放弃手动修改）？"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (choice == QMessageBox::Yes) {
+            m_presetEdited = false;
+            if (m_presetEditedLabel)
+                m_presetEditedLabel->clear();
+        }
+    }
+    updatePresetPreview();
 }
 
 // 用生成的脚本直接烧录：落盘到数据目录 scripts/<预设>.lst，再跑 uuu -b。
 void MainWindow::flashPreset()
 {
-    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    const int index = m_presetBox ? currentPresetIndex() : -1;
     if (index < 0 || index >= m_presets.size())
         return;
     const ScriptPreset::Preset& preset = m_presets.at(index);
 
     QStringList missing;
+    QStringList missingRequired;
     for (int i = 0; i < preset.params.size(); ++i) {
-        if (preset.params.at(i).editable && i < m_presetEdits.size()
-            && m_presetEdits.at(i)->text().trimmed().isEmpty())
-            missing << preset.params.at(i).name;
+        const ScriptPreset::Param& param = preset.params.at(i);
+        if (param.editable && !ScriptPreset::isChoice(param)
+            && presetParamVisible(i) && presetParamText(i).isEmpty()) {
+            // 面向用户：提示用中文说明，不显示脚本里的占位符名。
+            const QString label = param.description.isEmpty()
+                ? param.name : param.description;
+            missing << label;
+            if (param.required)
+                missingRequired << label;
+        }
     }
     if (!missing.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("参数未填"),
-            QStringLiteral("这些参数还没有填：%1").arg(missing.join(QStringLiteral("、"))));
+        QString text = QStringLiteral("这些参数还没有填：%1")
+                           .arg(missing.join(QStringLiteral("、")));
+        if (!missingRequired.isEmpty())
+            text += QStringLiteral("\n其中必填：%1")
+                        .arg(missingRequired.join(QStringLiteral("、")));
+        QMessageBox::warning(this, QStringLiteral("参数未填"), text);
+        return;
+    }
+
+    // 引导镜像 / 整卡镜像填反了：uuu 只会报「等待 Fastboot 超时」，这里直接拦下来。
+    const QString swapped = swappedPresetFilesWarning(preset, presetValues());
+    if (!swapped.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("文件可能填反了"), swapped);
         return;
     }
 
@@ -1136,17 +1898,23 @@ void MainWindow::flashPreset()
             QStringLiteral("写脚本失败：%1").arg(QDir::toNativeSeparators(path)));
         return;
     }
-    file.write(ScriptPreset::render(preset, presetValues()).toUtf8());
+    // 手动编辑过：用预览区里的脚本；否则重新生成。
+    // 默认内联真实路径：生成的脚本自包含路径，一条 `uuu -b 脚本` 就能跑。
+    const QString script = m_presetEdited
+        ? m_presetPreview->toPlainText() : ScriptPreset::render(preset, presetValues(), true);
+    file.write(script.toUtf8());
     file.close();
 
     m_utilityResult->clear();
-    m_tasks.flashScript(path, QStringList());
+    // 目标介质传给后台：SD 卡流程不做 eMMC 专属的 saveenv/partconf 修复。
+    const QString media = presetValues().value(QStringLiteral("_target_medium")).toLower();
+    m_tasks.flashScript(path, QStringList(), media);
 }
 
 // 「保存脚本…」：把生成的脚本另存到别处。
 void MainWindow::savePresetScript()
 {
-    const int index = m_presetBox ? m_presetBox->currentIndex() : -1;
+    const int index = m_presetBox ? currentPresetIndex() : -1;
     if (index < 0 || index >= m_presets.size())
         return;
     const ScriptPreset::Preset& preset = m_presets.at(index);
@@ -1159,8 +1927,324 @@ void MainWindow::savePresetScript()
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return;
-    file.write(ScriptPreset::render(preset, presetValues()).toUtf8());
-    m_log->appendPlainText(QStringLiteral("已保存脚本：%1").arg(QDir::toNativeSeparators(path)));
+    // 导出可直接运行的脚本：笔记本路径直接写进脚本。
+    const QString script = m_presetEdited
+        ? m_presetPreview->toPlainText() : ScriptPreset::render(preset, presetValues(), true);
+    file.write(script.toUtf8());
+    m_log->appendPlainText(QStringLiteral("已导出脚本：%1")
+                               .arg(QDir::toNativeSeparators(path)));
+}
+
+// 「导入脚本烧录…」：直接选一个 .lst / .uuu 交给 uuu -b 烧录，不用填表单。
+// 配合「导出脚本…」用：导出的脚本已写入真实路径，导入即烧。
+void MainWindow::importPresetScript()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择要烧录的脚本"),
+        m_tasks.config().lastDir(),
+        QStringLiteral("uuu 脚本 (*.lst *.uuu);;所有文件 (*)"));
+    if (path.isEmpty())
+        return;
+    m_tasks.config().setLastDir(QFileInfo(path).absolutePath());
+    m_utilityResult->clear();
+    m_log->appendPlainText(QStringLiteral("导入脚本烧录：%1")
+                               .arg(QDir::toNativeSeparators(path)));
+    m_tasks.flashScript(path, QStringList());
+}
+
+// 「发送命令」：把输入框里的一条 U-Boot 命令发给停在 Fastboot 的板子。
+// 允许直接粘贴整条 uuu 命令（`FB: ucmd xxx`），会自动去掉前缀。
+void MainWindow::sendManualCommand()
+{
+    if (!m_manualEdit)
+        return;
+    QString command = m_manualEdit->text().trimmed();
+    if (command.isEmpty())
+        return;
+    if (command.startsWith(QStringLiteral("FB:"), Qt::CaseInsensitive))
+        command = command.mid(3).trimmed();
+    if (command.startsWith(QStringLiteral("ucmd "), Qt::CaseInsensitive))
+        command = command.mid(5).trimmed();
+    if (command.isEmpty())
+        return;
+    m_manualEdit->clear();
+    m_utilityResult->clear();
+    m_tasks.sendManualCommand(command);
+}
+
+// 「刷新」：重新枚举 COM 口，尽量保留当前选择。
+void MainWindow::refreshSerialPorts()
+{
+    if (!m_serialPortBox)
+        return;
+    // 选中的端口优先保留：刷新（如换板型重新标注）时别把用户刚选的端口冲掉。
+    const QString saved = m_serial.isOpen()
+        ? m_serial.portName()
+        : (m_serialPortBox->currentData().toString().isEmpty()
+               ? m_tasks.config().serialPort()
+               : m_serialPortBox->currentData().toString());
+    m_serialPorts = SerialConsole::availablePorts();
+    const QSignalBlocker blocker(m_serialPortBox);
+    m_serialPortBox->clear();
+    const BoardProfile board = serialBoard();
+    for (const SerialConsole::SerialPortEntry& entry : m_serialPorts) {
+        // 板子的调试口标出来，免得选到电脑自带的虚拟口（如 Intel AMT）。
+        QString label = entry.label();
+        if (!board.loginSerial.isEmpty()
+            && entry.portName.compare(board.loginSerial, Qt::CaseInsensitive) == 0) {
+            label += QStringLiteral("（登录串口）");
+        } else if (entry.looksLikeDebugUart()) {
+            label += QStringLiteral("（疑似调试口）");
+        }
+        m_serialPortBox->addItem(label, entry.portName);
+    }
+    int at = m_serialPortBox->findData(saved);
+    if (at < 0) {
+        // 没记住端口时自动选像调试口的那个，省得选到电脑自带的口。
+        for (int i = 0; i < m_serialPorts.size(); ++i) {
+            if (m_serialPorts.at(i).looksLikeDebugUart()) {
+                at = i;
+                break;
+            }
+        }
+    }
+    m_serialPortBox->setCurrentIndex(at >= 0 ? at : 0);
+}
+
+// 「打开串口」/「关闭串口」。
+void MainWindow::toggleSerial()
+{
+    if (m_serial.isOpen()) {
+        m_serial.close();
+        return;
+    }
+    const QString port = m_serialPortBox ? m_serialPortBox->currentData().toString() : QString();
+    if (port.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("打开串口"),
+                                 QStringLiteral("没有可用串口。\n\n"
+                                                "确认调试 USB 线已插到板子的 DEBUG UART 口，"
+                                                "并在设备管理器里能看到 COM 口。"));
+        return;
+    }
+    const int row = m_serialPortBox ? m_serialPortBox->currentIndex() : -1;
+    const bool likely = row >= 0 && row < m_serialPorts.size()
+        && m_serialPorts.at(row).looksLikeDebugUart();
+    if (!likely && QMessageBox::question(
+            this, QStringLiteral("打开串口"),
+            QStringLiteral("%1 不像板子的调试口（板子一般是 CH34x / CH9114 / FTDI）。\n\n"
+                               "确定要打开吗？").arg(port),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    bool ok = false;
+    const int baud = m_serialBaudBox->currentText().trimmed().toInt(&ok);
+    if (!ok || baud <= 0) {
+        QMessageBox::information(this, QStringLiteral("打开串口"),
+                                 QStringLiteral("波特率要填数字，常用 115200。"));
+        return;
+    }
+    if (!SerialConsole::isStandardBaud(baud)
+        && QMessageBox::question(
+            this, QStringLiteral("打开串口"),
+            QStringLiteral("%1 不是常用波特率（板子一般是 115200）。\n\n"
+                             "波特率不对只会收到乱码。确定要用它打开吗？").arg(baud),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    m_serial.open(port, baud);
+}
+
+// 串口收到的数据：追加到接收区（自动滚到底）。
+void MainWindow::onSerialReceived(const QString& text)
+{
+    if (!m_serialView || text.isEmpty())
+        return;
+    m_serialView->moveCursor(QTextCursor::End);
+    m_serialView->insertPlainText(text);
+    m_serialView->moveCursor(QTextCursor::End);
+
+    // 从串口输出识别板子跑到哪一步：状态只前进（U-Boot → Linux 启动中 → 已进 Linux），
+    // 免得后面的杂项输出把状态又退回去。重新打开串口时才重置。
+    const SerialConsole::BoardState state = SerialConsole::detectBoardState(text);
+    if (state != SerialConsole::BoardState::Unknown && state > m_serialBoardState)
+        m_serialBoardState = state;
+    const SerialConsole::BootMedium medium = SerialConsole::detectBootMedium(text);
+    if (medium != SerialConsole::BootMedium::Unknown)
+        m_serialMedium = medium;
+    updateSerialStateLabel();
+}
+
+// 「发送」：把输入框里的一条 U-Boot 命令写到串口，并把发的内容记进接收区。
+void MainWindow::sendSerial()
+{
+    if (!m_serialSendEdit)
+        return;
+    if (!m_serial.isOpen()) {
+        QMessageBox::information(this, QStringLiteral("发送命令"),
+                                 QStringLiteral("先打开串口。"));
+        return;
+    }
+    const QString text = m_serialSendEdit->text();
+    if (text.isEmpty())
+        return;
+    m_serial.send(text, m_serialEndBox ? m_serialEndBox->currentText() : QStringLiteral("CR"));
+    onSerialReceived(text + QStringLiteral("\n"));
+    m_serialSendEdit->clear();
+}
+
+void MainWindow::exportSerial()
+{
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("导出串口日志"),
+                                                     QStringLiteral("serial-log.txt"),
+                                                     QStringLiteral("Text (*.txt)"));
+    if (path.isEmpty())
+        return;
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
+        return;
+    out.write(m_serialView->toPlainText().toUtf8());
+}
+
+// 串口页的提示：板型默认调试口 + 为什么要用串口。
+void MainWindow::updateSerialHint()
+{
+    if (!m_serialHint)
+        return;
+    QStringList lines;
+
+    const BoardProfile board = serialBoard();
+    lines << QStringLiteral("串口调试 USB：%1").arg(
+        board.debugUart.isEmpty()
+            ? QStringLiteral("配置里还没填（见 docs/NXP板卡资料.md）") : board.debugUart);
+    // 登录串口：本机枚举到的 Linux 登录口，选它才能看到启动日志与登录界面。
+    if (!board.loginSerial.isEmpty())
+        lines << QStringLiteral("登录串口：%1（选它看启动、登录 Linux）").arg(board.loginSerial);
+
+    // 拨码与串口的关系：拨到启动介质才会打启动日志，拨到串行下载不打。
+    QStringList boot;
+    if (!board.switchSd.isEmpty())
+        boot << QStringLiteral("SD %1").arg(compactSwitch(board.switchSd));
+    if (!board.switchEmmc.isEmpty())
+        boot << QStringLiteral("eMMC %1").arg(compactSwitch(board.switchEmmc));
+    QString dipText;
+    if (!boot.isEmpty())
+        dipText = QStringLiteral("看启动日志拨 %1").arg(boot.join(QStringLiteral(" / ")));
+    if (!board.switchDownload.isEmpty()) {
+        if (!dipText.isEmpty())
+            dipText += QStringLiteral("；");
+        dipText += QStringLiteral("串行下载 %1 不打启动日志")
+                       .arg(compactSwitch(board.switchDownload));
+    }
+    const QString orderNote = dipOrderNote(board);
+    if (!orderNote.isEmpty() && !dipText.isEmpty())
+        dipText += QStringLiteral("（%1）").arg(orderNote);
+    lines << QStringLiteral("串口调试拨码：%1").arg(
+        dipText.isEmpty()
+            ? QStringLiteral("配置里还没填（见 docs/NXP板卡资料.md）")
+            : dipText);
+
+    // 串口没输出多半是拨码问题：给一个能跳到「功能说明」的入口。
+    QString html;
+    for (const QString& line : lines)
+        html += line.toHtmlEscaped() + QStringLiteral("<br>");
+    html += QStringLiteral("<a href=\"#guide\">串口没输出？点这里看说明</a>");
+    m_serialHint->setText(html);
+}
+
+// 板子状态：从串口输出识别，显示在串口页（进了 U-Boot / Linux / 登录界面）。
+void MainWindow::updateSerialStateLabel()
+{
+    if (!m_serialStateLabel)
+        return;
+    QString text;
+    if (!m_serial.isOpen()) {
+        text = QStringLiteral("板子状态：串口未打开");
+    } else {
+        switch (m_serialBoardState) {
+        case SerialConsole::BoardState::Uboot:
+            text = QStringLiteral("板子状态：已进入 U-Boot 命令行");
+            break;
+        case SerialConsole::BoardState::LinuxBooting:
+            text = QStringLiteral("板子状态：Linux 启动中…");
+            break;
+        case SerialConsole::BoardState::LinuxReady: {
+            QString where;
+            if (m_serialMedium == SerialConsole::BootMedium::Sd)
+                where = QStringLiteral("（SD 卡启动）");
+            else if (m_serialMedium == SerialConsole::BootMedium::Emmc)
+                where = QStringLiteral("（eMMC 启动）");
+            text = QStringLiteral("板子状态：已进入 Linux 登录界面%1").arg(where);
+            break;
+        }
+        default:
+            text = QStringLiteral("板子状态：等待板子输出…");
+            break;
+        }
+    }
+    m_serialStateLabel->setText(text);
+}
+
+// 定制脚本页的拨码提示：与「功能说明」里的拨码说明保持一致。
+void MainWindow::updatePresetDipHint()
+{
+    if (!m_presetDipHint)
+        return;
+    const QString dip = presetDipGuide(activeBoard());
+    QString html = dip.isEmpty()
+        ? QStringLiteral("拨码：配置里还没填（见 docs/NXP板卡资料.md）")
+        : dip.toHtmlEscaped();
+    html += QStringLiteral("<br><a href=\"#guide\">拨码不清楚？点这里看说明</a>");
+    m_presetDipHint->setText(html);
+}
+
+// 串口页的板型下拉：跨芯片列出全部板型（按芯片分组），默认选中烧录页当前板型。
+void MainWindow::refreshSerialBoards()
+{
+    if (!m_serialBoardBox || !m_serialBoardModel)
+        return;
+    const QSignalBlocker blocker(m_serialBoardBox);
+    m_serialBoardModel->clear();
+    const QVector<ChipConfig> chips = m_tasks.config().chips();
+    for (const ChipConfig& chip : chips) {
+        if (chip.boards.isEmpty())
+            continue;
+        auto* header = new QStandardItem(chip.name);
+        header->setFlags(Qt::NoItemFlags);
+        header->setForeground(QBrush(QColor(QStringLiteral("#667085"))));
+        QFont headerFont = font();
+        headerFont.setBold(true);
+        header->setFont(headerFont);
+        m_serialBoardModel->appendRow(header);
+        for (const BoardProfile& board : chip.boards) {
+            auto* item = new QStandardItem(board.name);
+            item->setData(board.id, Qt::UserRole);
+            m_serialBoardModel->appendRow(item);
+        }
+    }
+    const int at = m_serialBoardBox->findData(activeBoard().id);
+    m_serialBoardBox->setCurrentIndex(at >= 0 ? at : 0);
+    updateSerialHint();
+}
+
+// 串口页选中的板型：在全部芯片配置里按 id 找；找不到就回落到烧录页当前板型。
+BoardProfile MainWindow::serialBoard()
+{
+    const QString id = m_serialBoardBox ? m_serialBoardBox->currentData().toString() : QString();
+    if (!id.isEmpty()) {
+        for (const ChipConfig& chip : m_tasks.config().chips()) {
+            for (const BoardProfile& board : chip.boards) {
+                if (board.id == id)
+                    return board;
+            }
+        }
+    }
+    return activeBoard();
+}
+
+void MainWindow::onSerialBoardChanged(int index)
+{
+    Q_UNUSED(index);
+    // 板型变了，端口列表的「（登录串口）」标注也要跟着变。
+    refreshSerialPorts();
+    updateSerialHint();
 }
 
 // 「脚本」下拉：选中内置脚本名，或「自定义脚本文件…」选一个 .lst。
@@ -1519,21 +2603,24 @@ void MainWindow::applyLocalDir(const QString& dirPath)
         return;
     }
 
-    // 递归找匹配的文件（镜像包通常有子目录），按名字排序取第一个。
-    const auto find = [&dir](const QString& filter, const QString& fallbackSuffixes) {
-        const QStringList patterns =
-            filter.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    // 递归收集文件夹（含一层子目录）里的全部文件，bootloader 与镜像都用。
+    QStringList all;
+    {
         const QStringList files = dir.entryList(QDir::Files | QDir::NoDotAndDotDot);
-        QStringList all;
         for (const QString& name : files)
             all << dir.filePath(name);
-        // 再递归子目录（一层足够覆盖官方包结构）
         const QStringList subdirs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
         for (const QString& sub : subdirs) {
             QDir sd(dir.filePath(sub));
             for (const QString& name : sd.entryList(QDir::Files | QDir::NoDotAndDotDot))
                 all << sd.filePath(name);
         }
+    }
+
+    // 按 cfg 的 [image] 通配符规则找（多个规则按顺序，同规则按名字排序取第一个）。
+    const auto find = [&all](const QString& filter) {
+        const QStringList patterns =
+            filter.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
         for (const QString& path : all) {
             const QString name = QFileInfo(path).fileName();
             for (const QString& pattern : patterns) {
@@ -1544,12 +2631,27 @@ void MainWindow::applyLocalDir(const QString& dirPath)
                     return path;
             }
         }
-        Q_UNUSED(fallbackSuffixes);
         return QString();
     };
 
-    const QString boot = find(chip.bootloaderFilter, QStringLiteral(".bin"));
-    const QString image = find(chip.linuxFilter, QStringLiteral(".wic"));
+    // Bootloader 优先认板型记的全名：`*.bin` 会先命中内核 `Image-*.bin`，
+    // 全名不在时退回 `imx-boot*`，最后才用 cfg 的 [image] 规则。
+    QString boot;
+    const QString expectedBoot = activeBoard().bootloader;
+    if (!expectedBoot.isEmpty()) {
+        for (const QString& path : all) {
+            if (QFileInfo(path).fileName().compare(expectedBoot, Qt::CaseInsensitive) == 0) {
+                boot = path;
+                break;
+            }
+        }
+    }
+    if (boot.isEmpty())
+        boot = find(QStringLiteral("imx-boot*"));
+    if (boot.isEmpty())
+        boot = find(chip.bootloaderFilter);
+
+    const QString image = find(chip.linuxFilter);
 
     QStringList notes;
     if (!boot.isEmpty()) {
@@ -2046,7 +3148,7 @@ void MainWindow::goMaskrom()
             "4. 上电或按复位（拨码要断电重上电才生效）。\n"
             "5. 回到主界面执行「检测设备」。\n\n"
             "检测不到时，打开设备管理器确认插的是哪个口：\n"
-            "· 出现 CH9114 的四路 COM（USB-Enhanced-SERIAL-A/B/C/D）＝插了调试串口，换下载口。\n"
+            "· 出现四路 COM（FT4232H / CH344 / CH9114）＝插了调试串口，换下载口。\n"
             "· 出现 Unknown USB Device（Descriptor Request Failed）＝换 USB 2.0 口、换数据线后重试。\n"
             "· 完全没有新设备＝口或线不对。"));
 }
@@ -2151,6 +3253,9 @@ void MainWindow::updateBoards()
         for (int i = 0; i < m_steps.size() && i < m_stageTitles.size(); ++i)
             m_steps[i]->setText(m_stageTitles[i]);
     }
+    updateSerialHint();
+    updatePresetDipHint();
+    updateSerialStateLabel();
 }
 
 void MainWindow::chooseZip()
@@ -2453,6 +3558,10 @@ void MainWindow::onUtility(const QString& title, bool ok, const QString& message
                     ? QStringLiteral("读回校验成功：卡上 8MB 之后的内容与文件一致（uuu 逐段比对 CRC32，退出码 0）。\n"
                                      "前 8MB 是启动区：单独烧的 Bootloader，不在比对范围内。")
                     : QStringLiteral("读回校验成功：卡上内容与文件一致（uuu 逐段比对 CRC32，退出码 0）。"));
+        } else if (title == QStringLiteral("手动命令")) {
+            m_utilityResult->setText(
+                QStringLiteral("命令已执行：uuu 输出 %1。")
+                    .arg(message.isEmpty() ? QStringLiteral("Okay") : message));
         } else {
             m_utilityResult->setText(
                 QStringLiteral("重启设备成功：uuu 输出 %1，板子会重新启动。")
@@ -2477,7 +3586,7 @@ QString MainWindow::utilityFixHint(const QString& message) const
     const QVector<DeviceInfo> devices = m_tasks.devices();
     if (devices.isEmpty()) {
         return QStringLiteral("\n修复意见：uuu 现在检测不到设备（检测列表为空）。"
-                              "读回校验 / 重启设备要求板子停在 Fastboot 模式："
+                              "读回校验 / 重启设备 / 手动命令都要求板子停在 Fastboot 模式："
                               "先完成一次烧录，设备会停在 Fastboot；"
                               "如果板子已断电或已从介质启动，把启动拨码拨到 x 0 0 1（串行下载），"
                               "断电重新上电，再重新烧录。");
@@ -2490,13 +3599,44 @@ QString MainWindow::utilityFixHint(const QString& message) const
     const DeviceInfo& device = devices.first();
     if (device.protocol.compare(QStringLiteral("SDPS"), Qt::CaseInsensitive) == 0) {
         return QStringLiteral("\n修复意见：板子当前是串行下载模式（uuu 检测到：芯片 %1，协议 %2）。"
-                              "读回校验 / 重启设备要求板子停在 Fastboot 模式："
+                              "读回校验 / 重启设备 / 手动命令都要求板子停在 Fastboot 模式："
                               "先完成一次烧录，设备会停在 Fastboot。")
             .arg(device.chip.isEmpty() ? QStringLiteral("未识别") : device.chip,
                  device.protocol.isEmpty() ? QStringLiteral("SDPS") : device.protocol);
     }
 
     return QString();
+}
+
+// 烧录中的顶部状态文案（PRD 3.4）：按阶段流转。
+static QString flashStageText(TaskStage stage)
+{
+    switch (stage) {
+    case TaskStage::WaitDevice:
+        return QStringLiteral("等待设备接入：请确认拨码置于串行下载模式，USB 接入下载口并上电");
+    case TaskStage::LoadBootloader:
+        return QStringLiteral("阶段 1/3：正在通过 BootROM 加载 Bootloader…");
+    case TaskStage::WaitFastboot:
+        return QStringLiteral("阶段 2/3：正在加载 SPL 与 U-Boot 并跳转…");
+    case TaskStage::FlashImage:
+        return QStringLiteral("阶段 3/3：已进入 Fastboot，正在写入分区与配置…");
+    case TaskStage::Finish:
+        return QStringLiteral("烧录完成！请断电并将拨码切换回目标启动介质");
+    }
+    return QString();
+}
+
+// 换板 / 设备变化时：上一块板的「烧录任务」结果（阶段条、进度、结果、勾选）
+// 对当前板子是误导，清空回初始态。历史任务记录（tasks.json）不受影响。
+void MainWindow::resetTaskPanel()
+{
+    for (int i = 0; i < m_steps.size() && i < m_stageTitles.size(); ++i)
+        paintStep(m_steps.at(i), m_stageTitles.at(i), QStringLiteral("pending"));
+    m_progress->setValue(0);
+    m_result->setText(QStringLiteral("—"));
+    m_bootCheck->setVisible(false);
+    m_task = TaskRecord();
+    m_holdResult = false;
 }
 
 void MainWindow::updateStages(TaskStage stage, TaskState state)
@@ -2543,10 +3683,16 @@ void MainWindow::updateResult(const TaskRecord& task)
         const QSignalBlocker blocker(m_bootCheck);
         m_bootCheck->setChecked(task.bootChecked);
     } else if (task.state == TaskState::Failed) {
-        const QString code = flashErrorText(task.errorCode);
-        m_result->setText(code.isEmpty()
-            ? QStringLiteral("失败，退出码 %1，%2").arg(task.exitCode).arg(task.message)
-            : QStringLiteral("失败，退出码 %1，%2（%3）").arg(task.exitCode).arg(task.message, code));
+        if (task.message.contains(QStringLiteral("失败步骤："))) {
+            // 已带自动分析：直接展示「失败步骤 + 原因 + 建议」。
+            m_result->setText(QStringLiteral("失败，退出码 %1\n%2")
+                                  .arg(task.exitCode).arg(task.message));
+        } else {
+            const QString code = flashErrorText(task.errorCode);
+            m_result->setText(code.isEmpty()
+                ? QStringLiteral("失败，退出码 %1，%2").arg(task.exitCode).arg(task.message)
+                : QStringLiteral("失败，退出码 %1，%2（%3）").arg(task.exitCode).arg(task.message, code));
+        }
         m_bootCheck->setVisible(false);
     } else if (task.state == TaskState::Cancelled) {
         m_result->setText(QStringLiteral("已取消"));
@@ -2620,6 +3766,14 @@ void MainWindow::updateUi()
 
     updateBoards();
     updateSdInfo();
+
+    // 设备指纹变化（换板 / 拔插 / 芯片不同）且无任务在跑 → 重置任务面板。
+    QString deviceKey = devices.isEmpty() ? QStringLiteral("none") : devices.first().chip + devices.first().protocol + devices.first().usbPath;
+    if (deviceKey != m_lastDeviceKey) {
+        m_lastDeviceKey = deviceKey;
+        if (!flashing && !m_holdResult)
+            resetTaskPanel();
+    }
 
     // 板子停在 Fastboot 后自动读一次分区表（用于 FAT 分区文件写入）。
     const bool fbDevice = devices.size() == 1 && isFastbootDevice(devices.first());
@@ -2752,10 +3906,29 @@ void MainWindow::updateUi()
         bannerFg = QStringLiteral("#b42318");
         dot = QStringLiteral("#f04438");
     } else if (flashing) {
-        banner = QStringLiteral("烧录中（%1 台）").arg(qMax(1, m_tasks.running().size()));
-        bannerBg = QStringLiteral("#fffaeb");
-        bannerFg = QStringLiteral("#b54708");
-        dot = QStringLiteral("#f79009");
+        // 按阶段流转顶部状态：等设备黄色，加载/写入蓝色。
+        banner = flashStageText(m_task.stage);
+        // 烧录中把正在烧的设备列出来：几台、哪几台一眼看得到（设备框此时被禁用，看不到列表）。
+        const QVector<TaskRecord> runningTasks = m_tasks.running();
+        if (runningTasks.size() > 1) {
+            QStringList rows;
+            rows << QStringLiteral("正在烧录 %1 台：").arg(runningTasks.size());
+            for (const TaskRecord& item : runningTasks) {
+                const QString path = item.device.usbPath.isEmpty()
+                    ? QStringLiteral("—") : item.device.usbPath;
+                rows << QStringLiteral("%1  %2").arg(path, item.device.chip);
+            }
+            hint = rows.join(QLatin1Char('\n'));
+        }
+        if (m_task.stage == TaskStage::WaitDevice) {
+            bannerBg = QStringLiteral("#fffaeb");
+            bannerFg = QStringLiteral("#b54708");
+            dot = QStringLiteral("#f79009");
+        } else {
+            bannerBg = QStringLiteral("#eff8ff");
+            bannerFg = QStringLiteral("#175cd3");
+            dot = QStringLiteral("#2e90fa");
+        }
     } else if (devices.isEmpty()) {
         if (!error.isEmpty()) {
             banner = error;
@@ -2845,6 +4018,14 @@ void MainWindow::updateUi()
     m_chip->setText(chip);
     m_protocol->setText(protocol);
     m_usb->setText(usb);
+    // 提示区颜色跟随状态：正常信息灰、注意橙、错误才红，
+    // 别把「已连接 2 台可烧录」这类正常信息也显示成红色（像报错）。
+    QString hintFg = QStringLiteral("#667085");
+    if (bannerFg == QLatin1String("#b42318"))
+        hintFg = QStringLiteral("#b42318");
+    else if (bannerFg == QLatin1String("#b54708"))
+        hintFg = QStringLiteral("#b54708");
+    m_hint->setStyleSheet(QStringLiteral("color:%1;font-weight:400;").arg(hintFg));
     m_hint->setText(hint);
     const bool imageOk = !mediaNeedsImage(media) || QFileInfo::exists(m_linuxEdit->text());
     const bool filesOk = QFileInfo::exists(m_bootEdit->text()) && imageOk;
@@ -2882,11 +4063,18 @@ void MainWindow::updateUi()
     else if (toolMissing)
         step = QStringLiteral("未找到 uuu。请在菜单「UUU 路径」中指定。");
     else if (flashing)
-        step = QStringLiteral("烧录中。请保持 USB 连接与供电。");
+        step = flashStageText(m_task.stage);
     else if (!flashing && m_holdResult && m_task.state == TaskState::Succeeded)
-        step = QStringLiteral("烧录完成。断电后将拨码拨至「%1」并上电。串口进入系统后勾选确认。").arg(where);
-    else if (!flashing && m_holdResult && m_task.state == TaskState::Failed)
-        step = QStringLiteral("烧录失败。查看任务区说明。设备回到串行下载后执行「%1」。").arg(button);
+        step = QStringLiteral("烧录完成！请断电并将拨码切换回目标启动介质（%1）。").arg(where);
+    else if (!flashing && m_holdResult && m_task.state == TaskState::Failed) {
+        if (m_task.message.contains(QStringLiteral("失败步骤：")))
+            step = QStringLiteral("烧录失败。\n%1").arg(m_task.message);
+        else {
+            const QString code = flashErrorText(m_task.errorCode);
+            step = QStringLiteral("烧录失败（%1），请查看底部日志排查。")
+                       .arg(code.isEmpty() ? QStringLiteral("未知") : code);
+        }
+    }
     else if (!flashing && m_holdResult && m_task.state == TaskState::Cancelled)
         step = QStringLiteral("已取消。设备仍处于串行下载时可执行「%1」。").arg(button);
     else if (devices.isEmpty())
@@ -2932,15 +4120,19 @@ void MainWindow::updateUi()
 
     if (m_presetFlashBtn) {
         bool presetOk = false;
-        const int presetIndex = m_presetBox ? m_presetBox->currentIndex() : -1;
+        const int presetIndex = m_presetBox ? currentPresetIndex() : -1;
         if (presetIndex >= 0 && presetIndex < m_presets.size()) {
             presetOk = true;
             const ScriptPreset::Preset& preset = m_presets.at(presetIndex);
             for (int i = 0; i < preset.params.size(); ++i) {
-                if (preset.params.at(i).editable && i < m_presetEdits.size()
-                    && m_presetEdits.at(i)->text().trimmed().isEmpty())
+                const ScriptPreset::Param& param = preset.params.at(i);
+                if (param.editable && !ScriptPreset::isChoice(param)
+                    && presetParamVisible(i) && presetParamText(i).isEmpty())
                     presetOk = false;
             }
+            // `# @draft`：未真机验证的模板灰显、不可烧录。
+            if (preset.draft)
+                presetOk = false;
         }
         m_presetFlashBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
                                       && !toolMissing && presetOk);

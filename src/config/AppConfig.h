@@ -11,6 +11,12 @@ struct BoardProfile {
     QString id;
     QString name;
     QString bootloader;
+    QString debugUart;    // 调试串口（b*.debugUart），如「J1401（DEBUG UART，四路：第3路=A55 核）」
+    QString loginSerial;  // 登录串口（b*.loginSerial），如 COM7；本机枚举到的 Linux 登录口
+    QString switchDownload;  // 串行下载拨码（b*.switchDownload），烧录前拨到这档
+    QString switchSd;        // SD 启动拨码（b*.switchSd），看启动日志拨到这档
+    QString switchEmmc;      // eMMC 启动拨码（b*.switchEmmc）
+    QString dtb;          // 本板默认设备树（b*.dtb），如「imx8mp-frdm.dtb」
     QStringList media;    // 可烧录介质（b*.media）= uuu 能写入的介质；空 = 用芯片级 media
     QStringList onboard;  // 板载存储（b*.onboard）= 硬件存在性，可能与 media 不同
                           // （如 MX8MQ 板载 QSPI，但 Boot ROM 不支持从 QSPI 直接启动，
@@ -95,8 +101,19 @@ public:
     QString mediaId() const;
     void setMediaId(const QString& id);
 
+    // 串口：记住上次用的端口与波特率，下次打开时带出来。
+    QString serialPort() const;
+    void setSerialPort(const QString& port);
+    int serialBaud() const;
+    void setSerialBaud(int baud);
+
     QString logDir() const;
     QString dataDir() const;
+
+    // 预设参数记忆：按「预设 id」保存上次填的值（文件路径、固定值、下拉选择），
+    // 下次选同一预设时自动带出，省得每次重选 loader / wic。
+    QMap<QString, QString> presetValues(const QString& presetId) const;
+    void setPresetValues(const QString& presetId, const QMap<QString, QString>& values);
     void setDataDir(const QString& dir);
     int timeoutSeconds() const;
 
@@ -114,6 +131,8 @@ public:
 
     ChipConfig chipConfig(const QString& chip) const;
     ChipConfig defaultChipConfig() const;
+    // 全部芯片配置（按 cfg 文件名排序），串口页的板型下拉要跨芯片列出全部板型。
+    QVector<ChipConfig> chips() const;
 
 private:
     void loadGlobal();
@@ -129,8 +148,11 @@ private:
     QString m_linuxImagePath;
     QString m_boardId;
     QString m_mediaId = QStringLiteral("sd");
+    QString m_serialPort;
+    int m_serialBaud = 115200;
     QString m_logDir = QStringLiteral("logs");
     QString m_dataDir;
+    QString m_presetValuesJson;  // 预设参数记忆（JSON：预设 id → {参数名: 值}）
     int m_timeoutSeconds = 30;
     bool m_resetAfterFlash = true;
     bool m_verifyAfterFlash = true;

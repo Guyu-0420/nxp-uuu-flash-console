@@ -43,6 +43,7 @@ QVector<DeviceInfo> OutputParser::parseLsusb(const QString& text)
     int proCol = 2;
     int vidCol = 3;
     int pidCol = 4;
+    int serialCol = -1;
     bool headerFound = false;
     QVector<DeviceInfo> devices;
     const QRegularExpression pathRe(QStringLiteral("^\\d+:\\d+$"));
@@ -68,6 +69,13 @@ QVector<DeviceInfo> OutputParser::parseLsusb(const QString& text)
                 proCol = columnIndex(lower, QStringLiteral("pro"), 2);
                 vidCol = columnIndex(lower, QStringLiteral("vid"), 3);
                 pidCol = columnIndex(lower, QStringLiteral("pid"), 4);
+                // 表头是 "Serial_no"，用包含匹配（不同版本可能叫 Serial / Serial_no）。
+                for (int i = 0; i < lower.size(); ++i) {
+                    if (lower.at(i).contains(QStringLiteral("serial"))) {
+                        serialCol = i;
+                        break;
+                    }
+                }
                 headerFound = true;
                 continue;
             }
@@ -86,11 +94,15 @@ QVector<DeviceInfo> OutputParser::parseLsusb(const QString& text)
             device.protocol = cols.at(chipCol);
             device.vid = cols.at(vidCol - 1);
             device.pid = cols.at(pidCol - 1);
+            if (serialCol > 0 && serialCol - 1 < cols.size())
+                device.serial = cols.at(serialCol - 1);
         } else {
             device.chip = cols.at(chipCol);
             device.protocol = cols.at(proCol);
             device.vid = cols.at(vidCol);
             device.pid = cols.at(pidCol);
+            if (serialCol >= 0 && serialCol < cols.size())
+                device.serial = cols.at(serialCol);
         }
         if (device.protocol.endsWith(QLatin1Char(':')))
             device.protocol.chop(1);

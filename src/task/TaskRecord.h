@@ -47,6 +47,7 @@ struct DeviceInfo {
     QString protocol;
     QString vid;
     QString pid;
+    QString serial;   // uuu -lsusb 的 Serial_no 列；重新枚举后不变，优先用它选设备
     QString raw;
 };
 
@@ -118,7 +119,7 @@ inline QString mediaDisplayName(const QString& media)
 {
     const QString key = media.toLower();
     if (key == QLatin1String("sd")) return QStringLiteral("SD 卡");
-    if (key == QLatin1String("emmc")) return QStringLiteral("eMMC");
+    if (key == QLatin1String("emmc")) return QStringLiteral("eMMC 卡");
     if (key == QLatin1String("nand")) return QStringLiteral("NAND");
     if (key == QLatin1String("qspi")) return QStringLiteral("QSPI NOR");
     if (key == QLatin1String("spi_nand")) return QStringLiteral("SPI NAND");

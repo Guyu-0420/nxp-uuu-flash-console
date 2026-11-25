@@ -1,0 +1,53 @@
+uuu_version 1.5.165
+
+# @group 整卡烧录
+# @title i.MX93 - 整卡烧录
+# @file _flash.bin | 引导镜像文件
+# @file _image | 系统整卡镜像
+# @mode _target_medium [emmc] | options: emmc:eMMC 卡, sd:SD 卡 | 目标介质
+# @const _mmc_dev [0] | eMMC 控制器总线号
+# @const _emmc_ack [0] | eMMC Boot ACK 配置位
+# @mode _dtb_mode [env] | options: env:修改 U-Boot 环境变量, flash:写入外部 DTB 文件 | DTB 生效方式
+# @enum _dtb_name [imx93-11x11-evk.dtb] | options: imx93-11x11-evk.dtb:基础板（默认）, imx93-11x11-evk-boe-wxga-lvds-panel.dtb:BOE WXGA LVDS 屏, imx93-14x14-evk.dtb:14x14 EVK 板, imx93-9x9-qsb.dtb:9x9 QSB 板 | 目标设备树
+# @file _custom_dtb | 本地 DTB 文件
+
+# 1. BootROM 阶段：加载首个 AHAB 容器
+SDPS: boot -scanterm -f "${_flash.bin}" -scanlimited 0x800000
+
+# 2. SPL 阶段：加载 ATF / OP-TEE / U-Boot 并跳转
+SDPV: delay 1000
+SDPV: write -f "${_flash.bin}" -skipspl -scanterm -scanlimited 0x800000
+SDPV: jump -scanlimited 0x800000
+
+# 3. Fastboot 阶段：写入整盘镜像与 Bootloader
+FB: ucmd setenv fastboot_dev mmc
+# @if _target_medium == emmc
+FB: ucmd setenv mmcdev ${_mmc_dev}
+FB: ucmd mmc dev ${_mmc_dev}
+# @endif
+# @if _target_medium == sd
+FB: ucmd setenv mmcdev 1
+FB: ucmd mmc dev 1
+# @endif
+FB: flash -raw2sparse all "${_image}"
+FB: flash -scanterm -scanlimited 0x800000 bootloader "${_flash.bin}"
+
+# 4. 开启 eMMC Boot0 引导分区（仅 eMMC 介质；须在写 env 之前，否则 saveenv 会失败）
+# @if _target_medium == emmc
+FB: ucmd if env exists emmc_ack; then ; else setenv emmc_ack ${_emmc_ack}; fi;
+FB: ucmd mmc partconf ${_mmc_dev} ${emmc_ack} 1 0
+# @endif
+
+# 5. 配置设备树 (DTB)
+# @if _dtb_mode == env
+FB: ucmd setenv fdtfile ${_dtb_name}
+FB: ucmd saveenv
+# @endif
+# @if _dtb_mode == flash
+FB: download -f "${_custom_dtb}"
+FB: ucmd fatwrite mmc ${mmcdev}:1 ${fastboot_buffer} imx93-11x11-evk.dtb ${fastboot_bytes}
+FB: ucmd setenv fdtfile imx93-11x11-evk.dtb
+FB: ucmd saveenv
+# @endif
+
+FB: done

@@ -94,6 +94,7 @@ TaskManager::~TaskManager()
     const auto jobs = m_jobs.values();
     m_jobs.clear();
     for (Job* job : jobs) {
+        delete job->uuu;
         delete job->log;
         delete job;
     }
@@ -130,6 +131,14 @@ QString TaskManager::submitError() const
 bool TaskManager::isFlashTarget(const DeviceInfo& device) const
 {
     return isSerialDownload(device.protocol) && m_config.hasChip(device.chip);
+}
+
+bool TaskManager::isScriptTarget(const DeviceInfo& device) const
+{
+    if (isFlashTarget(device))
+        return true;
+    return device.protocol.compare(QStringLiteral("FB"), Qt::CaseInsensitive) == 0
+        && device.vid.compare(QStringLiteral("0x1fc9"), Qt::CaseInsensitive) == 0;
 }
 
 QStringList TaskManager::submit(const FlashRequest& request)
@@ -203,6 +212,7 @@ QString TaskManager::startJob(const DeviceInfo& device, const FlashRequest& requ
     job->task.linuxImagePath = QFileInfo(request.linuxImagePath).absoluteFilePath();
     job->task.boardName = request.boardName;
     job->task.target = mediaDisplayName(media);
+    job->media = media;
     job->task.state = TaskState::Running;
     job->task.stage = TaskStage::WaitDevice;
     job->task.percent = 0;
@@ -310,6 +320,25 @@ void TaskManager::resetDevice()
                       QDir::tempPath());
 }
 
+// 手动发一条 U-Boot 命令：uuu -t <秒> FB: ucmd <命令>。设备须停在 Fastboot。
+// 自动烧录失败后可用它手动补救（如 env default -a / saveenv）。
+void TaskManager::sendManualCommand(const QString& command)
+{
+    if (isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())
+        return;
+    const QString cmd = command.trimmed();
+    if (cmd.isEmpty())
+        return;
+    m_utility = true;
+    m_utilityTitle = QStringLiteral("手动命令");
+    emit activityChanged();
+    emit logLine(QString(), QStringLiteral("手动命令：uuu FB: ucmd %1").arg(cmd));
+    QStringList args{QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
+                    QStringLiteral("FB:"), QStringLiteral("ucmd")};
+    args += cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    m_uuu.runUtility(args, QDir::tempPath());
+}
+
 // 刷新 FAT 分区列表：主机侧解析所选 wic 镜像的分区表（板子刷的就是它，布局一致）。
 // 板子停在 Fastboot 时再跑一次 mmc part：uuu 若能取到板子的真实输出，就用板子的覆盖。
 void TaskManager::listFatPartitions(const QString& media)
@@ -395,24 +424,89 @@ void TaskManager::writeFatFile(const QString& filePath, const QString& media,
                       QFileInfo(filePath).absolutePath());
 }
 
-// 定制脚本烧录：脚本已落盘，这里只跑
-// uuu -t <秒> -b <脚本> <参数...>（路径走参数，含空格也不坏）。
-void TaskManager::flashScript(const QString& scriptPath, const QStringList& arguments)
+// 定制脚本烧录：脚本已落盘，这里跑
+// uuu [-m <USB>] -t <秒> -T <秒> -b <脚本> <参数...>（路径走参数，含空格也不坏）。
+// 走 Flash 模式：阶段解析 + 阶段超时 + 任务记录 + 日志落盘，与整卡烧录同等对待。
+// 有多台处于串行下载的已配置芯片时，一台板子起一个任务（各自带 -m），
+// 界面按台数显示、日志前缀能区分设备；没有可用设备时退回单任务、不加 -m。
+void TaskManager::flashScript(const QString& scriptPath, const QStringList& arguments,
+                             const QString& media)
 {
     if (isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())
         return;
     if (scriptPath.isEmpty() || !QFileInfo::exists(scriptPath))
         return;
 
-    QStringList args{QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
-                    QStringLiteral("-b"), scriptPath};
-    args << arguments;
-    m_utility = true;
-    m_utilityTitle = QStringLiteral("定制脚本烧录");
-    emit activityChanged();
-    emit logLine(QString(),
-                  QStringLiteral("定制脚本烧录：uuu -b %1").arg(scriptPath));
-    m_uuu.runUtility(args, QFileInfo(scriptPath).absolutePath());
+    QVector<DeviceInfo> targets;
+    for (const DeviceInfo& device : m_devices) {
+        if (isScriptTarget(device))
+            targets.push_back(device);
+    }
+    if (targets.isEmpty())
+        targets.push_back(DeviceInfo{});
+
+    m_lastBatch.clear();
+    for (const DeviceInfo& device : targets)
+        startScriptJob(device, scriptPath, arguments, media);
+}
+
+// 一台板子一个 uuu 进程：脚本模式带 -m <USB>；device.usbPath 为空时退回单任务、不加 -m。
+QString TaskManager::startScriptJob(const DeviceInfo& device, const QString& scriptPath,
+                                    const QStringList& arguments, const QString& media)
+{
+    auto* job = new Job;
+    QString usbTag = device.usbPath;
+    usbTag.replace(QLatin1Char(':'), QLatin1Char('_'));
+    job->task.id = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"))
+        + QLatin1Char('_') + (usbTag.isEmpty() ? QStringLiteral("script") : usbTag);
+    job->task.startedAt = QDateTime::currentDateTime();
+    job->task.device = device;
+    job->task.boardName = QFileInfo(scriptPath).completeBaseName();
+    job->task.target = QStringLiteral("定制脚本");
+    job->task.state = TaskState::Running;
+    job->task.stage = TaskStage::WaitDevice;
+    job->task.percent = 0;
+    job->task.logPath = QDir(logDirectory()).filePath(job->task.id + QStringLiteral(".log"));
+    QDir().mkpath(QFileInfo(job->task.logPath).absolutePath());
+    job->log = new QFile(job->task.logPath);
+    if (!job->log->open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+        job->lastOutput = QStringLiteral("无法写入日志");
+
+    job->uuu = new UUUAdapter(this);
+    job->uuu->setTimeoutSeconds(m_config.timeoutSeconds());
+    if (!m_config.uuuPath().isEmpty())
+        job->uuu->setExecutable(m_config.uuuPath());
+
+    const QString id = job->task.id;
+    m_jobs.insert(id, job);
+    connect(job->uuu, &UUUAdapter::output, this, [this, id](const QString& line) {
+        onJobOutput(id, line);
+    });
+    connect(job->uuu, &UUUAdapter::stageChanged, this, [this, id](TaskStage stage, int percent) {
+        onJobStage(id, stage, percent);
+    });
+    connect(job->uuu, &UUUAdapter::finished, this, [this, id](int exitCode, bool success, FlashError error) {
+        onJobFinished(id, exitCode, success, error);
+    });
+
+    m_history.prepend(job->task);
+    m_lastBatch.push_back(job->task);
+    persist();
+    emit taskChanged(job->task);
+
+    {
+        QFile scriptFile(scriptPath);
+        if (scriptFile.open(QIODevice::ReadOnly | QIODevice::Text))
+            job->scriptText = QString::fromUtf8(scriptFile.readAll());
+    }
+    job->media = media.toLower();
+    onJobOutput(id, QStringLiteral("开始烧录：定制脚本 %1%2")
+                        .arg(QFileInfo(scriptPath).fileName(),
+                             device.usbPath.isEmpty()
+                                 ? QString()
+                                 : QStringLiteral("，USB %1").arg(device.usbPath)));
+    job->uuu->startScript(scriptPath, arguments, device);
+    return id;
 }
 
 void TaskManager::cancel(const QString& taskId)
@@ -644,7 +738,9 @@ void TaskManager::onJobOutput(const QString& id, const QString& line)
     if (!job || job->task.state != TaskState::Running)
         return;
     job->lastOutput = line;
-    const QString stamped = formatStamp() + QStringLiteral("[%1] %2").arg(job->task.device.usbPath, line);
+    const QString tag = job->task.device.usbPath.isEmpty()
+        ? QString() : QStringLiteral("[%1] ").arg(job->task.device.usbPath);
+    const QString stamped = formatStamp() + tag + line;
     if (job->log && job->log->isOpen()) {
         job->log->write(stamped.toUtf8());
         job->log->write("\n", 1);
@@ -683,6 +779,34 @@ void TaskManager::onJobFinished(const QString& id, int exitCode, bool success, F
         return;
     job->task.endedAt = QDateTime::currentDateTime();
     job->task.exitCode = exitCode;
+    // 失败时自动分析原因：写进日志，并作为任务信息展示（用户不用自己翻日志）。
+    if (!success && !job->cancelRequested && error != FlashError::Cancelled) {
+        // saveenv 是整卡流程末尾的可选步骤：wic 与 Bootloader 都已写完，
+        // 环境变量没保存不影响烧录结果（板子用默认环境启动）。所以 saveenv
+        // 失败一律不算烧录失败，只在日志里提示，不再自动补 partconf。
+        const bool saveenvFailed =
+            job->uuu && job->uuu->lastCommand().contains(QStringLiteral("saveenv"));
+        if (saveenvFailed) {
+            onJobOutput(id, QStringLiteral(
+                "saveenv 失败：环境变量未保存；镜像已写入，板子会用默认环境启动，不影响烧录结果。"));
+            finishJob(id, true, FlashError::None);
+            return;
+        }
+        const QString detail = job->uuu->failureDetail(error);
+        if (!detail.isEmpty()) {
+            for (const QString& line : detail.split(QLatin1Char('\n')))
+                onJobOutput(id, line);
+        }
+    }
+    finishJob(id, success, error);
+}
+
+// 收尾：写状态、落盘、清理、发信号。
+void TaskManager::finishJob(const QString& id, bool success, FlashError error)
+{
+    Job* job = m_jobs.value(id, nullptr);
+    if (!job)
+        return;
     if (job->cancelRequested || error == FlashError::Cancelled) {
         job->task.state = TaskState::Cancelled;
         job->task.errorCode = FlashError::Cancelled;
@@ -696,7 +820,8 @@ void TaskManager::onJobFinished(const QString& id, int exitCode, bool success, F
     } else {
         job->task.state = TaskState::Failed;
         job->task.errorCode = error == FlashError::None ? FlashError::FlashImageFailed : error;
-        job->task.message = job->lastOutput.isEmpty() ? QStringLiteral("烧录失败") : job->lastOutput;
+        job->task.message = job->lastOutput.isEmpty()
+            ? QStringLiteral("烧录失败") : job->lastOutput;
     }
     if (job->log)
         job->log->close();
@@ -707,7 +832,8 @@ void TaskManager::onJobFinished(const QString& id, int exitCode, bool success, F
     }
     persist();
     const TaskRecord done = job->task;
-    job->uuu->deleteLater();
+    if (job->uuu)
+        job->uuu->deleteLater();
     delete job->log;
     m_jobs.remove(id);
     delete job;

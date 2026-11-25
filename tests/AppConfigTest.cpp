@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QCoreApplication>
+#include <QDir>
 
 #include "config/AppConfig.h"
 #include "task/TaskRecord.h"
@@ -17,7 +18,29 @@ private slots:
     void mediaScripts();
     void scriptNamesDeduped();
     void mediaPerBoard();
+    void remembersPresetValues();
+    void remembersSerialSettings();
+
+    void initTestCase();
+    void cleanupTestCase();
+
+private:
+    QString m_dir;
 };
+
+// 测试写自己的临时目录，别动程序目录的 config.ini。
+void AppConfigTest::initTestCase()
+{
+    m_dir = QDir(QDir::tempPath()).filePath(QStringLiteral("uvs-appconfig-test"));
+    QDir(m_dir).removeRecursively();
+    qputenv("UVS_CONFIG_DIR", m_dir.toLocal8Bit());
+}
+
+void AppConfigTest::cleanupTestCase()
+{
+    qunsetenv("UVS_CONFIG_DIR");
+    QDir(m_dir).removeRecursively();
+}
 
 void AppConfigTest::loadsAllChips()
 {
@@ -130,6 +153,38 @@ void AppConfigTest::scriptNamesDeduped()
 
 // 介质列表按板型取：板型列了 media 就用它（且只保留芯片 [script] 里真有的），
 // 板型没列则回落芯片级 media。
+// 预设参数记忆：保存后重新加载能读回，不同预设互不影响。
+void AppConfigTest::remembersPresetValues()
+{
+    AppConfig config;
+    config.load();
+    QMap<QString, QString> values;
+    values.insert(QStringLiteral("_flash.bin"), QStringLiteral("D:/img/loader.bin"));
+    values.insert(QStringLiteral("_image"), QStringLiteral("D:/img/root.wic"));
+    config.setPresetValues(QStringLiteral("01_imx95_all"), values);
+
+    AppConfig reloaded;
+    reloaded.load();
+    const QMap<QString, QString> got = reloaded.presetValues(QStringLiteral("01_imx95_all"));
+    QCOMPARE(got.value(QStringLiteral("_flash.bin")), QStringLiteral("D:/img/loader.bin"));
+    QCOMPARE(got.value(QStringLiteral("_image")), QStringLiteral("D:/img/root.wic"));
+    // 其它预设不受影响。
+    QVERIFY(reloaded.presetValues(QStringLiteral("05_part_bootloader")).isEmpty());
+}
+
+void AppConfigTest::remembersSerialSettings()
+{
+    AppConfig config;
+    config.load();
+    config.setSerialPort(QStringLiteral("COM7"));
+    config.setSerialBaud(921600);
+
+    AppConfig reloaded;
+    reloaded.load();
+    QCOMPARE(reloaded.serialPort(), QStringLiteral("COM7"));
+    QCOMPARE(reloaded.serialBaud(), 921600);
+}
+
 void AppConfigTest::mediaPerBoard()
 {
     AppConfig config;

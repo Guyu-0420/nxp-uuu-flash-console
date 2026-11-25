@@ -204,10 +204,10 @@ i.MX 官方 Linux BSP 以 Yocto 镜像包发布，命名 `LF_v<版本>_images_<�
 | FRDM i.MX 93 | SW1 = 0 0 0 1 | SW1 = 0 0 1 1 | P2（USB1，USB 2.0 Type-C） | P16（CH342F，两路 COM） |
 | FRDM i.MX 8M Plus | SW5 = 0 0 0 1 | SW5 = 0 0 1 1 | J3（USB3.0 OTG） | J19（CH342F，两路 COM：A53 + 1） |
 | FRDM i.MX 95（15x15） | SW1 = x 0 0 1 | SW1[1:2] = 1 1 | J3（USB1） | J1（CH344，四路 COM：A55/M33/M7 + 1） |
-| FRDM i.MX 95 PRO（19x19，程序默认板型） | SW4 = x 0 0 1（待确认） | SW4[1:2] = 1 1（待确认） | ? | CH344 |
+| FRDM i.MX 95 PRO（19x19，程序默认板型） | SW4 = x 0 0 1 | SW4 = x 0 1 1 | ? | CH344 |
 
 说明：
-- 拨码 `0` = OFF、`1` = ON。i.MX 91/91S/93 的拨码表按 `SW1[4-1]` 顺序（SW1-4 在最左）；i.MX 8M Plus 按 `SW5[1-4]`；i.MX 95 只用到 `SW1[1-2]`（`x` 表示无关）。i.MX 95 FRDM 的 `SW5` 是电源开关，与拨码无关。
+- 拨码 `0` = OFF、`1` = ON。i.MX 91/91S/93 的拨码表按 `SW1[4-1]` 顺序（SW1-4 在最左）；i.MX 8M Plus 按 `SW5[1-4]`；i.MX 95 只用到 `SW1[1-2]`（`x` 表示无关）。i.MX 95 FRDM 的 `SW5` 是电源开关，与拨码无关。FRDM i.MX 95 PRO（19x19）用 `SW4[1-4]`，含 FlexSPI NOR 启动位（见 §3.2.1）。
 - `b*.bootloader`（包内 `imx-boot-*` 全名）允许留空：NXP 入门指南只给 `uuu -b sd_all <wic>` 这种写法，没有列出 `imx-boot-*` 全名，且文件名随版本变。留空时「从官方 zip 提取」会列出包内全部 `imx-boot*`：只有一个就自动选，多个就让操作员搜索或手输（见 `开发文档.md` §7.2）。
 
 ## 3.2 FRDM-IMX95 官方入门指南（2026-11-16 抓取）
@@ -222,6 +222,24 @@ i.MX 官方 Linux BSP 以 Yocto 镜像包发布，命名 `LF_v<版本>_images_<�
 - HDMI：`J17`
 - 电源：`J25`（USB-PD 适配器，Type-C to Type-C），电源开关 `SW5`
 
+## 3.2.1 FRDM-IMX95-PRO 官方文档（UM12527 + QSG，2026-11-23）
+
+来源：UM12527《FRDM-IMX95-PRO Board User Manual》、官方快速入门指南（QSG）
+
+- 板载器件：**Winbond（Windbond）W25Q512NWEIQ**，Quad SPI NOR Flash，512 Mbit = **64 MiB**，接在 i.MX 95 的 **XSPI / FlexSPI** 控制器。
+- **不需要板级 rework**：出厂已焊好 NOR，硬件路径已接通，也不需要外插 NOR（不像 i.MX 93 EVK 的 QSPI 要 DNP R922 + 装 R950）。
+- 官方启动配置直接支持从板载 FlexSPI Serial NOR Flash 启动，未发现 DNP 电阻补装或 0 Ω 电阻切换要求。
+- 启动拨码 `SW4[1-4]`：
+
+| 启动设备 | SW4[1-4] |
+| --- | --- |
+| USB Serial Downloader | `x001` |
+| eMMC / uSDHC1 | `x010` |
+| microSD / uSDHC2 | `x011` |
+| **FlexSPI Serial NOR Flash** | **`x100`** |
+
+（`1` = ON、`0` = OFF、`x` = 不关心）
+
 ## 3.3 FRDM-IMX8MPLUS 官方入门指南（2026-11-16 抓取）
 
 来源：https://www.nxp.com/document/guide/getting-started-with-frdm-imx8mplus:GS-FRDM-IMX8MPLUS
@@ -233,6 +251,20 @@ i.MX 官方 Linux BSP 以 Yocto 镜像包发布，命名 `LF_v<版本>_images_<�
 - 启动拨码 `SW5[1-4]`：内部熔丝 `0000`；USB 串行下载 `0001`；uSDHC3 8-bit eMMC 5.1 `0010`；uSDHC2 4-bit SD3.0 `0011`；NAND 8-bit 单设备 256 page `0100`；NAND 8-bit 单设备 512 page `0101`；QSPI 3B Read `0110`；QSPI Hyperflash 3.3V `0111`；ecSPI Boot `1000`；默认 eMMC/uSDHC3
 - HDMI：`J16`
 - 电源：`J2`（USB-PD 适配器，Type-C to Type-C）
+
+### 3.3.1 i.MX 8M Plus EVK BSP 包文件（LF_v6.12.34-2.1.0_images_IMX8MPEVK）
+
+来源：NXP 官方 BSP 包解压目录（2026-11-25 实测）。
+
+- 整盘镜像（wic）：`imx-image-full-imx8mpevk.wic`
+- Bootloader（EVK，LPDDR4）：`imx-boot-imx8mpevk-sd.bin-flash_evk`
+- 同一个包里还有别的变体，别选错：
+  - `imx-boot-imx8mp-ddr4-evk-sd.bin-flash_ddr4_evk`（DDR4 EVK 专用）
+  - `imx-boot-imx8mp-lpddr4-frdm-sd.bin-flash_evk`（FRDM 专用）
+  - `imx-boot-imx8mpevk-fspi.bin-flash_evk_flexspi`（FlexSPI NOR 启动）
+  - `imx-boot-imx8mpevk-ecc.bin-flash_evk`（DDR ECC）
+  - `Image-imx8mpevk.bin`（内核镜像，不是 Bootloader；`*.bin` 会命中它）
+- `config/imx8mplus-config.cfg` 的 `b1.bootloader` 已记 EVK 全名：选文件夹时优先按全名挑，选到别的 `imx-boot*` 会弹「Bootloader 可能不匹配」。
 
 ## 4. 与 UUU 的关系（哪些能用 uuu 烧录）
 
@@ -276,7 +308,7 @@ i.MX 8M Plus 显示为 **MX865**，i.MX 91 为 **MX91**，i.MX 93 为 **MX93**�
   - NXP 入门指南只写 `uuu -b sd_all <wic>`，没有公开 `imx-boot-*` 全名；文件名还随版本变（如 i.MX 95 指南用 `...-flash_all`）。
   - 程序策略：`b*.bootloader` 只是「预选提示」，留空或对不上就由「从官方 zip 提取」列候选让操作员选/搜（见 `开发文档.md` §7.2）。
   - 若以后下载到某版本 zip，可把确认过的全名补进 `<chip>-config.cfg`，匹配上就能少点一次。
-- 各板卡启动的**拨码设置**与**下载口位置**：FRDM i.MX 91 / 91S / 93 / 8M Plus / 95 已从官方入门指南补全（见 3.1 / 3.2）；EVK 板型与 FRDM i.MX 95 PRO（19x19）待补。
+- 各板卡启动的**拨码设置**与**下载口位置**：FRDM i.MX 91 / 91S / 93 / 8M Plus / 95 已从官方入门指南补全（见 3.1 / 3.2）；FRDM i.MX 95 PRO（19x19）见 §3.2.1（UM12527 + QSG）；EVK 板型待补。
 - i.MX 93 的 BSP 包名与下载 colCode 待确认（当前用通用 i.MX Linux 下载页兜底）。
 - 后续如需扩展，按 `支持范围讨论清单.md` 第 7 节：每款芯片一个 `<chip>-config.cfg`，每块板一行。
 - **板级硬件改动（rework）**：某些启动介质要先动板子才能用（如 i.MX 93 EVK 的 QSPI NOR 要 DNP R922 + 装 R950），见 `维修方案知识库.md`。
@@ -299,7 +331,7 @@ i.MX 8M Plus 显示为 **MX865**，i.MX 91 为 **MX91**，i.MX 93 为 **MX93**�
 
 | 板卡 | 芯片 | 串行下载 | SD | eMMC | NAND | QSPI NOR | SPI NAND | NVMe |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| FRDM i.MX 95 PRO（19x19） | MX95 | x001 | x011 | x010 | ? | ? | ? | ? |
+| FRDM i.MX 95 PRO（19x19） | MX95 | x001 | x011 | x010 | ? | x100 | ? | ? |
 | i.MX 95 EVK（19x19） | MX95 | ? | ? | ? | ? | ? | ? | ? |
 | FRDM i.MX 95（15x15） | MX95 | x001 | x011 | x010 | ? | ? | ? | ? |
 | i.MX 95 EVK（15x15） | MX95 | ? | ? | ? | ? | ? | ? | ? |
@@ -307,19 +339,21 @@ i.MX 8M Plus 显示为 **MX865**，i.MX 91 为 **MX91**，i.MX 93 为 **MX93**�
 | FRDM i.MX 91S | MX91 | 0001 | 0011 | ? | ? | ? | 0101 | ? |
 | i.MX 91 EVK（11x11） | MX91 | ? | ? | ? | ? | ? | ? | ? |
 | FRDM i.MX 93 | MX93 | 0001 | 0011 | ? | ? | ? | ? | ? |
-| i.MX 93 EVK | MX93 | ? | ? | ? | ? | ? | ? | ? |
+| i.MX 93 EVK | MX93 | 0011 | 0010 | 0000 | 0111 | 0101 | ? | ? |
 | FRDM i.MX 8M Plus | MX865 | 0001 | 0011 | 0010 | 0100 / 0101 | 0110 / 0111 | —（ecSPI Boot 1000） | — |
 | i.MX 8M Plus EVK | MX865 | ? | ? | ? | ? | ? | ? | ? |
 
 注：
-- 拨码块：i.MX 91 / 91S / 93 用 `SW1[4-1]`；i.MX 8M Plus 用 `SW5[1-4]`；FRDM i.MX 95（15x15）只用 `SW1[1-2]`（`SW1-1`=`BOOT_MODE1`、`SW1-2`=`BOOT_MODE0`，`x` 表示无关位）；FRDM i.MX 95 PRO（19x19）程序按 `SW4` 提示，待板子手册确认。`SW5` 是电源开关。
-- 表内 4 位短写与 `SW1 = x 0 0 1` 等价，顺序为拨码块从高位到低位。
+- 拨码块：i.MX 91 / 91S / 93 用 `SW1[4-1]`；i.MX 8M Plus 用 `SW5[1-4]`；i.MX 95 只用到 `SW1[1-2]`（`x` 表示无关位）。FRDM i.MX 95 PRO（19x19）用 `SW4[1-4]`（见 §3.2.1）。`SW5` 是电源开关。
+- 本表 4 位短写顺序为拨码块从**高位到低位**。i.MX 93 EVK 官方记作 `SW1301[4:1]`（第 4 位写最左）：串行下载 `0011` / SD `0010` / eMMC `0000` / FlexSPI NOR `0101` / FlexSPI NAND `0111`。
+- 上板别按数字顺序抄，只看板子丝印上的开关编号（与左右顺序无关）。i.MX 93 EVK 按编号：SD = `SW1301-2` 拨 ON（其余 OFF）；eMMC = 全 OFF；串行下载 = `SW1301-1`、`-2` ON；FlexSPI NOR = `-1`、`-3` ON；FlexSPI NAND = `-1`、`-2`、`-3` ON。`config/imx93-config.cfg` 与程序「串口」页现在直接显示这套编号写法。
+- 程序界面按开关编号 1→4 显示（如串行下载显示 `SW1301=1100`），与官方 `0011` 是同一个状态，只是写序相反；提示里会附一行位序说明，上板按开关编号拨即可。
 
 ### 7.2 下载口 / 调试口 / 电源 / rework
 
 | 板卡 | 芯片 | 下载口 | 调试串口 | 电源 | rework |
 | --- | --- | --- | --- | --- | --- |
-| FRDM i.MX 95 PRO（19x19） | MX95 | J3（USB1） | J1（CH344，四路 COM，待确认） | J25 | ? |
+| FRDM i.MX 95 PRO（19x19） | MX95 | J3（USB1） | J1（CH344，四路 COM；本机枚举：登录串口 = COM7，第 1 路 = A55 核 / Linux 控制台） | J25 | 不需要（板载 Winbond W25Q512NWEIQ QSPI NOR，512 Mbit / 64 MiB，接 XSPI；见 §3.2.1） |
 | i.MX 95 EVK（19x19） | MX95 | ? | ? | ? | ? |
 | FRDM i.MX 95（15x15） | MX95 | J3（USB1） | J1（CH344，四路 COM） | J25（USB-PD，开关 SW5） | ? |
 | i.MX 95 EVK（15x15） | MX95 | ? | ? | ? | ? |
@@ -327,7 +361,7 @@ i.MX 8M Plus 显示为 **MX865**，i.MX 91 为 **MX91**，i.MX 93 为 **MX93**�
 | FRDM i.MX 91S | MX91 | J5（USB1） | J11（CH342F，两路 COM） | J1 | ? |
 | i.MX 91 EVK（11x11） | MX91 | ? | ? | ? | ? |
 | FRDM i.MX 93 | MX93 | P2（USB1，USB 2.0 Type-C） | P16（CH342F，两路 COM） | P1 | 无（QSPI 启动需改基础板，见 `维修方案知识库.md` §1） |
-| i.MX 93 EVK | MX93 | ? | ? | ? | QSPI NOR 启动需 DNP R922 + 装 R950（见 `维修方案知识库.md` §1） |
+| i.MX 93 EVK | MX93 | ? | J1401（FT4232H，四路 COM：第 3 路 U-Boot/Linux 控制台，第 4 路 Zephyr/M33 调试口） | ? | QSPI NOR 启动需 DNP R922 + 装 R950（见 `维修方案知识库.md` §1） |
 | FRDM i.MX 8M Plus | MX865 | J3（USB3.0 OTG） | J19（CH342F，两路 COM） | J2（USB-PD） | ? |
 | i.MX 8M Plus EVK | MX865 | ? | ? | ? | ? |
 
@@ -337,7 +371,7 @@ i.MX 8M Plus 显示为 **MX865**，i.MX 91 为 **MX91**，i.MX 93 为 **MX93**�
 
 | 板卡 | 芯片 | SD | eMMC | NAND | QSPI NOR | SPI NAND | NVMe |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| FRDM i.MX 95 PRO（19x19） | MX95 | ✅（实测） | ? | ? | ? | ? | ? |
+| FRDM i.MX 95 PRO（19x19） | MX95 | ✅（实测） | ? | ? | 无（只烧 Bootloader） | ? | ? |
 | i.MX 95 EVK（19x19） | MX95 | ? | ? | ? | ? | ? | ? |
 | FRDM i.MX 95（15x15） | MX95 | ? | ? | ? | ? | ? | ? |
 | i.MX 95 EVK（15x15） | MX95 | ? | ? | ? | ? | ? | ? |

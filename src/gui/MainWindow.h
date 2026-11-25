@@ -7,6 +7,7 @@
 #include "task/BspExtractor.h"
 #include "task/TaskManager.h"
 #include "uuu/ScriptPreset.h"
+#include "serial/SerialConsole.h"
 
 #include <QCloseEvent>
 #include <QAction>
@@ -21,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QStandardItemModel>
 #include <QCheckBox>
 #include <QFormLayout>
 #include <QTabWidget>
@@ -48,9 +50,26 @@ private:
     void onPresetChanged(int index);
     void rebuildPresetParams();
     void updatePresetPreview();
+    void onPresetFormChanged();
     void flashPreset();
     void savePresetScript();
+    void importPresetScript();
+    void sendManualCommand();
+    void refreshSerialPorts();
+    void toggleSerial();
+    void onSerialReceived(const QString& text);
+    void sendSerial();
+    void exportSerial();
+    void updateSerialHint();
+    void updateSerialStateLabel();
+    void updatePresetDipHint();
+    void refreshSerialBoards();
+    void onSerialBoardChanged(int index);
+    BoardProfile serialBoard();
     QMap<QString, QString> presetValues() const;
+    QString presetParamText(int index) const;
+    bool presetParamVisible(int index) const;
+    void updatePresetParamVisibility();
     QString presetDir() const;
     void onFatFileChosen(const QString& path);
     void onFatWriteClicked();
@@ -76,6 +95,7 @@ private:
     void openDownloadPage();
     void openGettingStarted();
     void showGuide(int index);
+    void showGuideTopic(const QString& title);
     void openGuideTarget();
     void chooseZip();
     void importConfig();
@@ -95,6 +115,7 @@ private:
     QString utilityFixHint(const QString& message) const;
     void updateUi();
     void updateStages(TaskStage stage, TaskState state);
+    void resetTaskPanel();  // 换板/设备变化时清空上一块板的任务状态
     void updateResult(const TaskRecord& task);
     void updateSdInfo();
     ChipConfig activeChipConfig();
@@ -102,6 +123,10 @@ private:
     QStringList downloadedZips();
     QString pickImageFileDialog(const QString& title, const QString& dir, const QString& filter,
                                 const QString& preselect);
+    // 打开文件对话框的起始目录：当前值所在目录 → 「下载」→ 上次目录 → 主目录。
+    QString browseStartDir(const QString& current);
+    // 预设下拉当前选中的预设下标（下拉里有分组标题行，不能用 currentIndex）。
+    int currentPresetIndex() const;
 
     TaskManager m_tasks;
     FlashApiServer* m_api = nullptr;
@@ -142,6 +167,7 @@ private:
     DropZone* m_fatDrop = nullptr;
     QString m_pendingFatFile;
     QString m_partsKey;
+    QString m_lastDeviceKey;  // 上次检测到的设备指纹；变化时重置任务面板
     QPushButton* m_importBtn = nullptr;
     QPushButton* m_exportBtn = nullptr;
     QPushButton* m_zipBtn = nullptr;
@@ -161,14 +187,23 @@ private:
     QCheckBox* m_autoVerify = nullptr;
     QWidget* m_presetTab = nullptr;
     QComboBox* m_presetBox = nullptr;
+    QLabel* m_presetDipHint = nullptr;  // 定制脚本页的拨码提示行
+    QStandardItemModel* m_presetModel = nullptr;  // 预设下拉（带分组标题行）
     QPushButton* m_presetReloadBtn = nullptr;
     QFormLayout* m_presetParamForm = nullptr;
     QVector<QLineEdit*> m_presetEdits;
+    QVector<QComboBox*> m_presetCombos;
+    QVector<QWidget*> m_presetFields;
     QVector<ScriptPreset::Preset> m_presets;
     QPlainTextEdit* m_presetPreview = nullptr;
-    QLabel* m_presetCommand = nullptr;
+    QLabel* m_presetEditedLabel = nullptr;
+    bool m_presetEdited = false;   // 预览区被手动编辑过
+    bool m_updatingPreview = false; // 程序写预览，不算手动编辑
     QPushButton* m_presetFlashBtn = nullptr;
     QPushButton* m_presetSaveBtn = nullptr;
+    QPushButton* m_presetImportBtn = nullptr;
+    QLineEdit* m_manualEdit = nullptr;
+    QPushButton* m_manualSendBtn = nullptr;
     QPushButton* m_verifyBtn = nullptr;
     QPushButton* m_resetBtn = nullptr;
     QLabel* m_utilityResult = nullptr;
@@ -177,6 +212,24 @@ private:
     QTabWidget* m_tabs = nullptr;
     QWidget* m_flashTab = nullptr;
     QWidget* m_guideTab = nullptr;
+    SerialConsole m_serial;
+    QWidget* m_serialTab = nullptr;
+    QComboBox* m_serialPortBox = nullptr;
+    QComboBox* m_serialBoardBox = nullptr;
+    QStandardItemModel* m_serialBoardModel = nullptr;  // 串口页板型下拉（带芯片分组标题行）
+    QVector<SerialConsole::SerialPortEntry> m_serialPorts;  // 下拉里当前列出的端口，供提示与确认用
+    QComboBox* m_serialBaudBox = nullptr;
+    QPushButton* m_serialRefreshBtn = nullptr;
+    QPushButton* m_serialOpenBtn = nullptr;
+    QLabel* m_serialStatus = nullptr;
+    QLabel* m_serialHint = nullptr;
+    QLabel* m_serialStateLabel = nullptr;   // 板子状态（从串口输出识别）
+    SerialConsole::BoardState m_serialBoardState = SerialConsole::BoardState::Unknown;
+    SerialConsole::BootMedium m_serialMedium = SerialConsole::BootMedium::Unknown;
+    QPlainTextEdit* m_serialView = nullptr;
+    QLineEdit* m_serialSendEdit = nullptr;
+    QComboBox* m_serialEndBox = nullptr;
+    QPushButton* m_serialSendBtn = nullptr;
     QListWidget* m_guideList = nullptr;
     QGroupBox* m_guideCard = nullptr;
     QTextEdit* m_guideHow = nullptr;

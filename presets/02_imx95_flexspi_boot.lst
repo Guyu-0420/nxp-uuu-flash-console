@@ -1,0 +1,34 @@
+uuu_version 1.5.165
+
+# @draft 未真机验证
+# @group 启动文件
+# @title i.MX95 - FlexSPI NOR 引导
+# @file _flexspi.bin | FlexSPI 引导镜像（含 qspi header）
+
+# 内容对齐 uuu 内置 qspi 脚本（只写 Bootloader 到 FlexSPI NOR）。
+# 说明：FlexSPI NOR 容量小，只烧引导镜像，不烧整卡 wic。
+
+# BootROM 阶段：加载首个 AHAB 容器（FlexSPI 镜像带 qspi header，跳过）
+SDPS: boot -scanterm -f "${_flexspi.bin}" -skipfhdr -scanlimited 0x800000
+
+# SPL 阶段：加载 ATF / OP-TEE / U-Boot 并跳转
+SDPV: delay 1000
+SDPV: write -f "${_flexspi.bin}" -skipspl -scanterm -skipfhdr -scanlimited 0x800000
+SDPV: jump -scanlimited 0x800000
+
+# Fastboot 阶段：把 FlexSPI 引导镜像写入 NOR
+FB: ucmd setenv fastboot_buffer ${loadaddr}
+FB: download -f "${_flexspi.bin}"
+FB: ucmd if test ! -n "$fastboot_bytes"; then setenv fastboot_bytes $filesize; else true; fi;
+# 判断镜像是否含 qspi header
+FB: ucmd if qspihdr dump ${fastboot_buffer}; then setenv qspihdr_exist yes; else setenv qspihdr_exist no; fi;
+# 镜像大于 16M 时用 u-boot 命令写
+FB: ucmd if itest ${fastboot_bytes} -gt 1000000; then setenv qspihdr_large yes; else setenv qspihdr_large no; fi;
+FB[-t 60000]: ucmd if test ${qspihdr_exist} = yes -a ${qspihdr_large} = no; then qspihdr init ${fastboot_buffer} ${fastboot_bytes} safe; else true; fi;
+# u-boot 不支持 qspihdr 时，用带 qspi header 的镜像直接写
+FB: ucmd if test ${qspihdr_exist} = no; then sf probe; else true; fi;
+FB[-t 40000]: ucmd if test ${qspihdr_exist} = no; then sf erase 0 +${fastboot_bytes}; else true; fi;
+FB[-t 20000]: ucmd if test ${qspihdr_exist} = no; then sf write ${fastboot_buffer} 0 ${fastboot_bytes}; else true; fi;
+FB: ucmd if test ${qspihdr_large} = yes; then sf probe; else true; fi;
+FB: write -f "${_flexspi.bin}" -format "if test ${qspihdr_large} = yes; then sf erase @off +@size; sf write ${fastboot_buffer} @off @size; else true; fi;" -blksz 1 -each 0x100000
+FB: done

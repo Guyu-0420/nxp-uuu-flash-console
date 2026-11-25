@@ -36,8 +36,8 @@
         {
           "id": "cable",
           "type": "manual",
-          "prompt": "J7（USB-C 数据口）是否用了可传输数据的线？",
-          "fix": "换一根数据线接 J7 连 PC（充电线无 D+/D-，表现与故障相同）"
+          "prompt": "J22（烧录下载口，丝印写 debug）是否用了可传输数据的线？",
+          "fix": "线接 J22 连 PC（不是 J7——J7 是串口口，插它只会出四路 COM）。若线是充电线（无 D+/D-），换数据线，表现与故障相同"
         },
         {
           "id": "usb_port",
@@ -50,7 +50,7 @@
           "type": "manual",
           "prompt": "是否已完全断电重启板子？",
           "image": "img/mx95/board-bottom-annotated.png",
-          "fix": "同时断开 J11 供电和 J7 数据线，等待 30 秒再重新上电（SDP 模式在上电瞬间锁存）"
+          "fix": "同时断开 J11 供电（SW1 关）和 J22 数据线，等待 30 秒再重新上电（SDP 模式在上电瞬间锁存）"
         },
         {
           "id": "rescan_after",
@@ -82,6 +82,47 @@
         }
       ],
       "escalate": "协议持续异常：生成排障报告，提交工程师"
+    },
+    "FBUnstable": {
+      "symptom": "设备停在 FB（Fastboot，0x1FC9:0152）但所有命令都超时：Fail Bulk(R): LIBUSB_ERROR_TIMEOUT。特征：每发一条命令都重新出现 New USB Device Attached，设备反复掉线重连。",
+      "causes": [
+        "SD 卡里的系统不完整（上次烧录中断，如 13GB wic 只写了 3% 就断开）——U-Boot 勉强起来但循环崩溃",
+        "板子未真正断电（只拔了 USB 线、SW1 没关，U-Boot 一直活着，fastboot 状态损坏）"
+      ],
+      "checks": [
+        {
+          "id": "check_fb_state",
+          "type": "auto",
+          "action": "parse_lsusb",
+          "prompt": "正在确认设备是否停在 FB 状态…"
+        },
+        {
+          "id": "enter_rescue",
+          "type": "manual",
+          "prompt": "进入救援模式：SW4 拨到下载模式（x-0-0-1）",
+          "image": "img/mx95/sw4-download-mode.png",
+          "fix": "第4档左(ON)、第3档右(OFF)、第2档右(OFF)、第1档任意。拨完点「已拨好」"
+        },
+        {
+          "id": "hard_power_off",
+          "type": "manual",
+          "prompt": "彻底断电：关闭 SW1 电源开关，并拔掉 USB 数据线，等待 30 秒",
+          "fix": "注意：只拔 USB 线不算断电——只要 SW1 还开着，芯片不会重启，FB 状态清不掉"
+        },
+        {
+          "id": "rescan_sdps",
+          "type": "auto",
+          "action": "lsusb",
+          "prompt": "重新上电后自动检测，等待 SDPS 下载模式出现…"
+        },
+        {
+          "id": "reflash_all",
+          "type": "auto",
+          "action": "flash_sd_all",
+          "prompt": "检测到 SDPS 后，开始全量重烧（覆盖整张 SD 卡，修复中断的镜像）…"
+        }
+      ],
+      "escalate": "断电重上后仍停在 FB 或反复超时：SD 卡可能损坏，换卡重试；仍不行则生成排障报告提交工程师"
     }
   }
 }

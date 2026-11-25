@@ -1,0 +1,16 @@
+uuu_version 1.5.165
+
+# @group 单分区更新
+# @title 单分区更新 - 恢复出厂环境变量
+# @file _flash.bin | 引导镜像文件
+
+SDP: boot -f "${_flash.bin}" -scanlimited 0x800000
+SDPS: boot -scanterm -f "${_flash.bin}" -scanlimited 0x800000
+
+SDPV: delay 1000
+SDPV: write -f "${_flash.bin}" -skipspl -scanterm -scanlimited 0x800000
+SDPV: jump -scanlimited 0x800000
+
+FB: ucmd env default -a
+FB: ucmd saveenv
+FB: done
