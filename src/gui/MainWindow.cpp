@@ -33,6 +33,7 @@
 #include <QJsonArray>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QBrush>
 #include <QColor>
 #include <QSignalBlocker>
@@ -44,6 +45,7 @@
 #include <QTabWidget>
 #include <QTextStream>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -690,15 +692,25 @@ void MainWindow::buildUi()
 
     // 整个页面放进滚动区：窗口变小时内部滚动，各模块保持自然尺寸，不互相挤压。
     // 显式给出可收缩的最小高度：否则滚动区会把内容的 minimumSizeHint 传给窗口，窗口就再也缩不小。
-    auto pageScroll = new QScrollArea;
-    pageScroll->setWidgetResizable(true);
-    pageScroll->setFrameShape(QFrame::NoFrame);
-    pageScroll->setWidget(pageCols);
-    pageScroll->setMinimumHeight(200);
+    auto flashPage = new QWidget;
+    auto pageLayout = new QVBoxLayout(flashPage);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->setSpacing(8);
+    pageLayout->addWidget(pageCols, 1);
+    m_flashScroll = new QScrollArea;
+    m_flashScroll->setWidgetResizable(true);
+    m_flashScroll->setFrameShape(QFrame::NoFrame);
+    m_flashScroll->setWidget(flashPage);
+    m_flashScroll->setMinimumHeight(200);
+    flashLayout->addWidget(m_flashScroll, 1);
 
-    // 命令行输出单独占一个标签页：纵向空间更大，烧录日志看得更清楚。
-    auto logTab = new QWidget;
-    auto logLayout = new QVBoxLayout(logTab);
+    auto diagnosticsRow = new QHBoxLayout;
+    diagnosticsRow->setContentsMargins(0, 8, 0, 0);
+    diagnosticsRow->addWidget(new QLabel(QStringLiteral("调试工具")));
+    flashLayout->addLayout(diagnosticsRow);
+
+    auto logPanel = new QWidget;
+    auto logLayout = new QVBoxLayout(logPanel);
     logLayout->setContentsMargins(8, 8, 8, 8);
     auto logActions = new QHBoxLayout;
     logActions->addStretch(1);
@@ -709,7 +721,7 @@ void MainWindow::buildUi()
     logLayout->addLayout(logActions);
     m_log = new QPlainTextEdit;
     m_log->setReadOnly(true);
-    m_log->setMinimumHeight(60);
+    m_log->setMinimumHeight(180);
     m_log->setMaximumBlockCount(5000);
     m_log->setStyleSheet(QStringLiteral(
         "font-family:Consolas,\"Microsoft YaHei UI\",monospace;font-size:13px;"));
@@ -730,37 +742,83 @@ void MainWindow::buildUi()
     connect(m_manualSendBtn, &QPushButton::clicked, this, &MainWindow::sendManualCommand);
     connect(m_manualEdit, &QLineEdit::returnPressed, this, &MainWindow::sendManualCommand);
 
-    // 常用补救命令：整卡烧录失败后一键发送（发送前弹确认，避免误触）。
-    // 自动烧录 + 手动补救两条路都有。
     auto quickRow = new QHBoxLayout;
-    quickRow->setSpacing(6);
-    quickRow->addWidget(new QLabel(QStringLiteral("常用命令")));
-    const QStringList quickCommands{
-        QStringLiteral("mmc dev 0"),
-        QStringLiteral("env default -a"),
-        QStringLiteral("saveenv"),
-    };
-    for (const QString& cmd : quickCommands) {
-        auto* btn = new QPushButton(cmd);
-        btn->setToolTip(QStringLiteral("发送前先确认，执行：uuu FB: ucmd %1").arg(cmd));
-        quickRow->addWidget(btn);
-        connect(btn, &QPushButton::clicked, this, [this, cmd] {
-            if (QMessageBox::question(
-                    this, QStringLiteral("确认发送命令"),
-                    QStringLiteral("要在设备上执行这条命令吗？\n\nFB: ucmd %1\n\n"
-                                   "设备须停在 Fastboot。").arg(cmd))
-                != QMessageBox::Yes)
-                return;
-            if (!m_manualEdit)
-                return;
-            m_manualEdit->setText(cmd);
-            sendManualCommand();
-        });
-    }
-    quickRow->addStretch(1);
+    auto quickGroup = new QComboBox;
+    quickGroup->addItems({QStringLiteral("Linux 串口"), QStringLiteral("U-Boot 串口"),
+                          QStringLiteral("Fastboot / UUU"), QStringLiteral("Fastboot / 恢复操作")});
+    auto quickCommand = new QComboBox;
+    auto quickRun = new QPushButton(QStringLiteral("执行所选命令"));
+    quickRow->addWidget(new QLabel(QStringLiteral("快捷测试")));
+    quickRow->addWidget(quickGroup);
+    quickRow->addWidget(quickCommand, 1);
+    quickRow->addWidget(quickRun);
     logLayout->addLayout(quickRow);
+    auto quickHint = new QLabel;
+    quickHint->setWordWrap(true);
+    logLayout->addWidget(quickHint);
 
-    flashLayout->addWidget(pageScroll, 1);
+    auto populateCommands = [quickCommand](int group) {
+        quickCommand->clear();
+        auto add = [quickCommand](const char* label, const char* command) {
+            quickCommand->addItem(QString::fromUtf8(label), QString::fromLatin1(command));
+        };
+        switch (group) {
+        case 0:
+            add("检查 NAND / NOR 探测日志", "dmesg | grep -Ei 'nand|nor'");
+            add("查看 MTD 分区", "cat /proc/mtd");
+            add("查看块设备和容量", "lsblk");
+            add("查看已挂载文件系统", "mount");
+            add("查看内核版本", "uname -a");
+            add("查看内核启动参数", "cat /proc/cmdline");
+            add("查看网络接口", "ip addr");
+            add("查看内存", "cat /proc/meminfo");
+            break;
+        case 1:
+        case 2:
+            add("列出 MMC 设备", "mmc list");
+            add("查看当前 MMC 信息", "mmc info");
+            add("查看当前 MMC 分区", "mmc part");
+            add("查看启动参数", "printenv bootargs");
+            add("查看 U-Boot 版本", "version");
+            add("列出可用命令", "help");
+            break;
+        case 3:
+            add("切换到 MMC 设备 0", "mmc dev 0");
+            add("恢复默认环境（内存中）", "env default -a");
+            add("保存当前环境到存储", "saveenv");
+            break;
+        }
+    };
+    auto updateQuickHint = [quickGroup, quickCommand, quickHint] {
+        const int group = quickGroup->currentIndex();
+        const QString context = group == 0 ? QStringLiteral("先在串口登录 Linux，确认出现 shell 提示符。")
+            : group == 1 ? QStringLiteral("先确认串口显示 U-Boot 提示符 =>。")
+            : QStringLiteral("设备须停在 Fastboot。UUU 显示执行状态，板端打印请查看调试串口。");
+        quickHint->setText(context + QStringLiteral("\n命令：") + quickCommand->currentData().toString());
+    };
+    connect(quickCommand, &QComboBox::currentIndexChanged, this, updateQuickHint);
+    connect(quickGroup, &QComboBox::currentIndexChanged, this, populateCommands);
+    populateCommands(quickGroup->currentIndex());
+    connect(quickRun, &QPushButton::clicked, this, [this, quickGroup, quickCommand] {
+        const int group = quickGroup->currentIndex();
+        const QString command = quickCommand->currentData().toString();
+        if (group < 2) {
+            openFlashDiagnostic(m_serialDiagnostic);
+            if (!m_serial.isOpen()) {
+                QMessageBox::information(this, QStringLiteral("快捷测试"),
+                    QStringLiteral("请先打开调试串口，确认板端提示符后再执行。"));
+                return;
+            }
+            m_serial.send(command, QStringLiteral("CR"));
+            onSerialReceived(command + QStringLiteral("\n"));
+            return;
+        }
+        if (group == 3 && QMessageBox::question(this, QStringLiteral("确认恢复操作"),
+                QStringLiteral("在设备上执行 %1？\n%2").arg(command, quickCommand->currentText()))
+                != QMessageBox::Yes)
+            return;
+        m_tasks.sendManualCommand(command);
+    });
 
     connect(clearBtn, &QPushButton::clicked, m_log, &QPlainTextEdit::clear);
     connect(exportBtn, &QPushButton::clicked, this, &MainWindow::exportLog);
@@ -932,12 +990,12 @@ void MainWindow::buildUi()
 
     // 串口：板子的 DEBUG UART。uuu 只看得见 USB 阶段，SPL 起不来时原因只在串口上；
     // 板子没进 Fastboot 时 uuu 也发不出命令，得从串口进 U-Boot 控制台。
-    m_serialTab = new QWidget;
-    auto serialLayout = new QVBoxLayout(m_serialTab);
+    auto serialPanel = new QWidget;
+    auto serialLayout = new QVBoxLayout(serialPanel);
     serialLayout->setContentsMargins(8, 8, 8, 8);
     serialLayout->setSpacing(8);
 
-    // 板型：串口页独立选板子（跨芯片按芯片分组列出全部板型），
+    // 板型：串口调试区独立选板子（跨芯片按芯片分组列出全部板型），
     // 调试口与拨码提示按这块板子来；不影响烧录页的目标。
     auto serialBoardRow = new QHBoxLayout;
     serialBoardRow->setSpacing(6);
@@ -998,7 +1056,7 @@ void MainWindow::buildUi()
 
     m_serialView = new QPlainTextEdit;
     m_serialView->setReadOnly(true);
-    m_serialView->setMinimumHeight(120);
+    m_serialView->setMinimumHeight(180);
     m_serialView->setMaximumBlockCount(20000);
     m_serialView->setStyleSheet(QStringLiteral(
         "font-family:Consolas,\"Microsoft YaHei UI\",monospace;font-size:13px;"));
@@ -1009,7 +1067,7 @@ void MainWindow::buildUi()
     serialSendRow->addWidget(new QLabel(QStringLiteral("发送")));
     m_serialSendEdit = new QLineEdit;
     m_serialSendEdit->setPlaceholderText(
-        QStringLiteral("U-Boot 命令，如 mmc list / mmc info / env info"));
+        QStringLiteral("按当前提示符输入 U-Boot 或 Linux 命令"));
     serialSendRow->addWidget(m_serialSendEdit, 1);
     m_serialEndBox = new QComboBox;
     m_serialEndBox->addItems({QStringLiteral("CR"), QStringLiteral("LF"),
@@ -1049,10 +1107,47 @@ void MainWindow::buildUi()
         onSerialReceived(QStringLiteral("[串口] %1\n").arg(message));
     });
 
-    m_tabs->addTab(m_serialTab, QStringLiteral("串口"));
-    m_tabs->addTab(logTab, QStringLiteral("命令行输出"));
+    const auto addDiagnostic = [this, diagnosticsRow, pageLayout](const QString& title,
+                                                                    QWidget* panel) {
+        auto toggle = new QToolButton;
+        toggle->setText(title);
+        toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        toggle->setArrowType(Qt::RightArrow);
+        toggle->setCheckable(true);
+        diagnosticsRow->addWidget(toggle);
+        pageLayout->addWidget(panel);
+        panel->hide();
+        connect(toggle, &QToolButton::toggled, panel, [this, toggle, panel](bool expanded) {
+            toggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+            panel->setVisible(expanded);
+            if (expanded)
+                scrollToFlashDiagnostic(panel);
+        });
+        return FlashDiagnostic{toggle, panel};
+    };
+    m_serialDiagnostic = addDiagnostic(QStringLiteral("串口调试"), serialPanel);
+    m_outputDiagnostic = addDiagnostic(QStringLiteral("命令行输出"), logPanel);
+    diagnosticsRow->addStretch(1);
 
     root->addWidget(m_tabs, 1);
+}
+
+void MainWindow::scrollToFlashDiagnostic(QWidget* panel)
+{
+    // 展开后等滚动区重新计算内容高度，再定位到调试区开头。
+    QTimer::singleShot(0, m_flashScroll, [scroll = m_flashScroll, panel] {
+        if (panel->isVisible())
+            scroll->verticalScrollBar()->setValue(panel->y());
+    });
+}
+
+void MainWindow::openFlashDiagnostic(const FlashDiagnostic& diagnostic)
+{
+    m_tabs->setCurrentWidget(m_flashTab);
+    if (diagnostic.toggle->isChecked())
+        scrollToFlashDiagnostic(diagnostic.panel);
+    else
+        diagnostic.toggle->setChecked(true);
 }
 
 void MainWindow::showGuide(int index)
@@ -1140,7 +1235,7 @@ void MainWindow::showGuide(int index)
          "· 「导出脚本…」把生成的脚本存成文件，路径已写死，可直接 uuu -b 脚本.lst 跑。\n"
          "· 「导入脚本烧录…」选一个 .lst 直接烧录，不用填表单。\n\n"
          "手动命令\n"
-         "「命令行输出」标签页下有「手动命令」输入框：设备停在 Fastboot 时，\n"
+         "在「烧录」底部展开「命令行输出」，即可看到「手动命令」输入框。设备停在 Fastboot 时，\n"
          "可手动发一条 U-Boot 命令（如 saveenv / env default -a / mmc dev 0）。\n"
          "自动烧录失败时也能用它手动补救；失败原因会自动分析并写进日志。\n\n"
          "操作\n"
@@ -1218,7 +1313,7 @@ void MainWindow::showGuide(int index)
          "串口上；设备没进 Fastboot 时 uuu 也发不出命令。\n\n"
          "操作\n"
          "1. 调试 USB 线插到板子的 DEBUG UART 口，装好驱动后在设备管理器看 COM 号。\n"
-         "2. 点「刷新」列出 COM 口，选中调试口，波特率 115200，点「打开串口」。\n"
+         "2. 在「烧录」底部展开「串口调试」。点「刷新」列出 COM 口，选中调试口，波特率 115200，点「打开串口」。\n"
          "3. 上电看启动日志；要进 U-Boot 时在倒计时结束前按 Ctrl+C，\n"
          "   然后在「发送」里输入 mmc list / mmc info / env info / mmc erase 等命令。\n"
          "4. 日志可「导出」，下次打开会带出上次的端口与波特率。",
@@ -1276,11 +1371,11 @@ void MainWindow::showGuideTopic(const QString& title)
 
 void MainWindow::openGuideTarget()
 {
-    // 设备树 DTB / 定制脚本条目回「定制脚本」页，串口回「串口」页，其它回「烧录」页。
+    // 串口条目跳到「烧录」页里的串口调试区。
     const QString topic = m_guideList && m_guideList->currentItem()
         ? m_guideList->currentItem()->text() : QString();
-    if (topic == QStringLiteral("串口") && m_serialTab) {
-        m_tabs->setCurrentWidget(m_serialTab);
+    if (topic == QStringLiteral("串口")) {
+        openFlashDiagnostic(m_serialDiagnostic);
         return;
     }
     if ((topic == QStringLiteral("设备树 DTB") || topic == QStringLiteral("定制脚本"))
@@ -2305,6 +2400,7 @@ void MainWindow::showScriptContents()
     }
     const QString name = m_scriptBox && m_scriptBox->currentData().isValid()
         ? m_scriptBox->currentData().toString() : QString();
+    openFlashDiagnostic(m_outputDiagnostic);
     if (name.isEmpty() || name == QLatin1String("__custom__")) {
         m_log->appendPlainText(QStringLiteral("没有可查看的脚本：先在「脚本」里选一个。"));
         return;

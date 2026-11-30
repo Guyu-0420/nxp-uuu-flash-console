@@ -29,6 +29,9 @@
 #include <QTimer>
 #include <QVector>
 
+class QScrollArea;
+class QToolButton;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -38,7 +41,14 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    struct FlashDiagnostic {
+        QToolButton* toggle = nullptr;
+        QWidget* panel = nullptr;
+    };
+
     void buildUi();
+    void openFlashDiagnostic(const FlashDiagnostic& diagnostic);
+    void scrollToFlashDiagnostic(QWidget* panel);
     void loadSettings();
     void saveFiles();
     void detect();
@@ -211,9 +221,11 @@ private:
     QPlainTextEdit* m_log = nullptr;
     QTabWidget* m_tabs = nullptr;
     QWidget* m_flashTab = nullptr;
+    QScrollArea* m_flashScroll = nullptr;
+    FlashDiagnostic m_serialDiagnostic;
+    FlashDiagnostic m_outputDiagnostic;
     QWidget* m_guideTab = nullptr;
     SerialConsole m_serial;
-    QWidget* m_serialTab = nullptr;
     QComboBox* m_serialPortBox = nullptr;
     QComboBox* m_serialBoardBox = nullptr;
     QStandardItemModel* m_serialBoardModel = nullptr;  // 串口页板型下拉（带芯片分组标题行）
