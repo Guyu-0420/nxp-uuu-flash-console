@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets SerialPort)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets SerialPort Concurrent)
 
 file(GLOB UVS_CHIP_CFGS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/config/*-config.cfg")
 
@@ -83,6 +83,9 @@ add_executable(uuu-flash-console
     src/gui/AppIcon.cpp
     src/gui/DropZone.h
     src/gui/DropZone.cpp
+    src/task/ReleaseStore.cpp
+    src/gui/ReleasePanel.cpp
+    src/gui/ReleasePanel.h
     src/gui/MainWindow.h
     src/gui/MainWindow.cpp
     src/gui/TaskHistoryDialog.h
@@ -90,7 +93,7 @@ add_executable(uuu-flash-console
 )
 
 target_include_directories(uuu-flash-console PRIVATE src)
-target_link_libraries(uuu-flash-console PRIVATE Qt6::Network Qt6::Widgets Qt6::SerialPort)
+target_link_libraries(uuu-flash-console PRIVATE Qt6::Network Qt6::Widgets Qt6::SerialPort Qt6::Concurrent)
 
 uvs_copy_configs(uuu-flash-console)
 
@@ -140,12 +143,14 @@ if(WIN32)
     target_sources(uuu-flash-console PRIVATE assets/app.rc)
 
     # Windows 运行时依赖：清理 build 目录后重新构建也能直接运行，避免「找不到 DLL」弹窗。
-    get_filename_component(UVS_MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    set(UVS_MINGW_RUNTIME_DLLS
-        "${UVS_MINGW_BIN_DIR}/libgcc_s_seh-1.dll"
-        "${UVS_MINGW_BIN_DIR}/libstdc++-6.dll"
-        "${UVS_MINGW_BIN_DIR}/libwinpthread-1.dll"
-    )
+    if(MINGW)
+        get_filename_component(UVS_MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        set(UVS_MINGW_RUNTIME_DLLS
+            "${UVS_MINGW_BIN_DIR}/libgcc_s_seh-1.dll"
+            "${UVS_MINGW_BIN_DIR}/libstdc++-6.dll"
+            "${UVS_MINGW_BIN_DIR}/libwinpthread-1.dll"
+        )
+    endif()
 
     function(uvs_copy_runtime_dlls target)
         add_custom_command(TARGET ${target} POST_BUILD
@@ -174,6 +179,14 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+
+    add_executable(release-store-tests tests/ReleaseStoreTest.cpp src/task/ReleaseStore.cpp)
+    target_include_directories(release-store-tests PRIVATE src)
+    target_link_libraries(release-store-tests PRIVATE Qt6::Test)
+    add_test(NAME release-store-tests COMMAND release-store-tests)
+    if(WIN32)
+        uvs_copy_runtime_dlls(release-store-tests)
+    endif()
 
     add_executable(output-parser-tests
         tests/OutputParserTest.cpp

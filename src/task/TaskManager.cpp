@@ -450,9 +450,34 @@ void TaskManager::flashScript(const QString& scriptPath, const QStringList& argu
         startScriptJob(device, scriptPath, arguments, media);
 }
 
+QString TaskManager::flashRelease(const QString& script, const QString& media, const QString& usb, const QString& version)
+{
+    if (isFlashing() || m_uuu.isRunning() || isDetecting())
+        return QStringLiteral("设备或 UUU 正忙，请稍后重试。");
+    if (!m_uuu.executableFound())
+        return QStringLiteral("找不到 UUU，请先配置本机 UUU 路径。");
+    for (const auto& device : m_devices) {
+        if (!usb.isEmpty() && device.usbPath == usb && isScriptTarget(device)) {
+            const auto chip = m_config.chipConfig(device.chip);
+            if (chip.valid && !chip.boards.isEmpty()) {
+                bool compatible = false;
+                for (const auto& board : chip.boards)
+                    compatible |= board.id == m_config.boardId();
+                if (!compatible)
+                    return QStringLiteral("检测到的芯片 %1 与所选板型不匹配。").arg(device.chip);
+            }
+            m_lastBatch.clear();
+            startScriptJob(device, script, {}, media, version);
+            return QStringLiteral("已开始烧录版本 %1，USB %2。进度见烧录页。").arg(version, usb);
+        }
+    }
+    return QStringLiteral("设备已断开，请重新检测。");
+}
+
 // 一台板子一个 uuu 进程：脚本模式带 -m <USB>；device.usbPath 为空时退回单任务、不加 -m。
 QString TaskManager::startScriptJob(const DeviceInfo& device, const QString& scriptPath,
-                                    const QStringList& arguments, const QString& media)
+                                    const QStringList& arguments, const QString& media,
+                                    const QString& version)
 {
     auto* job = new Job;
     QString usbTag = device.usbPath;
@@ -462,7 +487,7 @@ QString TaskManager::startScriptJob(const DeviceInfo& device, const QString& scr
     job->task.startedAt = QDateTime::currentDateTime();
     job->task.device = device;
     job->task.boardName = QFileInfo(scriptPath).completeBaseName();
-    job->task.target = QStringLiteral("定制脚本");
+    job->task.target = version.isEmpty() ? QStringLiteral("定制脚本") : QStringLiteral("发布版本 %1").arg(version);
     job->task.state = TaskState::Running;
     job->task.stage = TaskStage::WaitDevice;
     job->task.percent = 0;

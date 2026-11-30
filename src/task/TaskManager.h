@@ -28,6 +28,7 @@ public:
     void flashScript(const QString& scriptPath, const QStringList& arguments,
                      const QString& media = QString());
     // 手动发一条 U-Boot 命令：uuu -t <秒> FB: ucmd <命令>。设备须停在 Fastboot。
+    QString flashRelease(const QString& script, const QString& media, const QString& usb, const QString& version);
     void sendManualCommand(const QString& command);
     void cancel(const QString& taskId);
     void cancelAll();
@@ -79,7 +80,8 @@ private:
     QString startJob(const DeviceInfo& device, const FlashRequest& request);
     // 脚本烧录的单台任务（带 -m）；device.usbPath 为空时退回不加 -m 的单进程。
     QString startScriptJob(const DeviceInfo& device, const QString& scriptPath,
-                           const QStringList& arguments, const QString& media);
+                           const QStringList& arguments, const QString& media,
+                           const QString& version = {});
     void onJobOutput(const QString& id, const QString& line);
     void onJobStage(const QString& id, TaskStage stage, int percent);
     void onJobFinished(const QString& id, int exitCode, bool success, FlashError error);

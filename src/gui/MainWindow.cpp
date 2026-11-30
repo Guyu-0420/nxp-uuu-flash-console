@@ -1,6 +1,7 @@
 #include "gui/MainWindow.h"
 
 #include "gui/AppIcon.h"
+#include "gui/ReleasePanel.h"
 #include "gui/TaskHistoryDialog.h"
 #include "task/BspPackage.h"
 
@@ -987,6 +988,35 @@ void MainWindow::buildUi()
     connect(m_guideGo, &QPushButton::clicked, this, &MainWindow::openGuideTarget);
     m_guideList->setCurrentRow(0);
     m_tabs->addTab(m_guideTab, QStringLiteral("功能说明"));
+    m_tabs->addTab(createReleasePanel(m_tasks, m_tabs, [this] {
+        ReleaseRecipe recipe;
+        const int index = currentPresetIndex();
+        if (index < 0 || index >= m_presets.size() || m_presets.at(index).draft || m_presetEdited) {
+            recipe.error = QStringLiteral("请选择已验证的预设。手动编辑的脚本请使用独立配方目录发布。");
+            return recipe;
+        }
+        const auto& preset = m_presets.at(index);
+        const auto original = presetValues();
+        auto portable = original;
+        recipe.media = original.value(QStringLiteral("_target_medium"), currentMedia());
+        for (const auto& param : preset.params) {
+            if (!ScriptPreset::isFilePath(param) || !ScriptPreset::visible(param, original))
+                continue;
+            const QString path = original.value(param.name);
+            if (path.isEmpty() && !param.editable && !param.required) continue;
+            if (path == param.ref && !param.ref.isEmpty()) continue;
+            const QFileInfo info(path);
+            if (!info.isFile()) {
+                recipe.error = QStringLiteral("缺少脚本文件参数：%1").arg(param.description);
+                return recipe;
+            }
+            const QString name = QStringLiteral("assets/%1/%2").arg(recipe.files.size()).arg(info.fileName());
+            recipe.files.insert(name, info.absoluteFilePath());
+            portable[param.name] = name;
+        }
+        recipe.script = ScriptPreset::render(preset, portable, true);
+        return recipe;
+    }), QStringLiteral("内网版本库"));
 
     // 串口：板子的 DEBUG UART。uuu 只看得见 USB 阶段，SPL 起不来时原因只在串口上；
     // 板子没进 Fastboot 时 uuu 也发不出命令，得从串口进 U-Boot 控制台。
