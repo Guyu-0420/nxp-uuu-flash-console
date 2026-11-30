@@ -175,7 +175,7 @@ private:
     QPushButton* m_fatReadBtn = nullptr;
     QPushButton* m_fatWriteBtn = nullptr;
     DropZone* m_fatDrop = nullptr;
-    QString m_pendingFatFile;
+    void flashSelectedScript(const QString& path, const QString& media);
     QString m_partsKey;
     QString m_lastDeviceKey;  // 上次检测到的设备指纹；变化时重置任务面板
     QPushButton* m_importBtn = nullptr;

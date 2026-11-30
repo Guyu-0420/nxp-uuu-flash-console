@@ -163,7 +163,7 @@ uuu -t <秒> -b fat_write <本地文件> mmc <设备:分区> <目标文件名>
 | GET | /v1/tasks/\<id\> | 单条任务 |
 | POST | /v1/detect | `TaskManager::detect` |
 | POST | /v1/flash | `TaskManager::submit` |
-| POST | /v1/cancel | `cancelAll`，或按 `taskId` 取消一条 |
+| POST | /v1/cancel | 显式 {"all":true} 取消全部，或按非空 taskId 取消一条；空请求返回 400 |
 
 ### 3.11 定制脚本（预设）
 

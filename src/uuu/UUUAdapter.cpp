@@ -201,7 +201,7 @@ void UUUAdapter::listDevices()
 }
 
 // 读分区表：跑 uuu -b <脚本>，脚本里 FB: ucmd mmc dev / mmc part，输出交给 parseMmcParts 解析。
-void UUUAdapter::listPartitions(const QString& scriptPath)
+void UUUAdapter::listPartitions(const QString& scriptPath, const QString& usb)
 {
     if (isRunning())
         return;
@@ -216,7 +216,7 @@ void UUUAdapter::listPartitions(const QString& scriptPath)
     m_listText.clear();
     m_cancel = false;
     m_proc->setProgram(exe);
-    m_proc->setArguments({QStringLiteral("-t"), QString::number(m_timeoutSeconds),
+    m_proc->setArguments({QStringLiteral("-m"), usb, QStringLiteral("-t"), QString::number(m_timeoutSeconds),
                           QStringLiteral("-b"), scriptPath});
     m_proc->setWorkingDirectory(QDir::tempPath());
     m_proc->start();
@@ -533,7 +533,7 @@ void UUUAdapter::onFinished(int exitCode, QProcess::ExitStatus status)
         const QVector<FatPartition> partitions = OutputParser::parseMmcParts(m_listText);
         m_listText.clear();
         QString error;
-        if ((status != QProcess::NormalExit || exitCode != 0) && partitions.isEmpty())
+        if (status != QProcess::NormalExit || exitCode != 0 || partitions.isEmpty())
             error = QStringLiteral("读取分区失败");
         emit partitionsReady(partitions, error);
         return;

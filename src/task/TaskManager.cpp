@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "task/TaskManager.h"
 
 #include "uuu/OutputParser.h"
@@ -349,6 +350,7 @@ void TaskManager::listFatPartitions(const QString& media)
     if (!mediaSupportsFat(key))
         return;
 
+    m_boardTable = false;
     m_partitions.clear();
     m_partitionsError.clear();
     const QString image = m_config.linuxImagePath();
@@ -383,19 +385,29 @@ void TaskManager::listFatPartitions(const QString& media)
             "uuu_version 1.5.243\n"
             "\n"
             "# 列出当前启动介质（mmc）的分区表，用于确定 FAT 分区号。\n"
-            "FB: ucmd mmc dev %1\n"
+            "FB: ucmd if test -n \"%1\"; then mmc dev %1; else false; fi\n"
             "FB: ucmd mmc part\n"
             "FB: done\n").arg(deviceVar).toUtf8());
     }
 
     m_utility = true;
     m_listingParts = true;
+    m_partitionUsb = devices.first().usbPath;
+    m_partitionSerial = devices.first().serial;
+    m_partitionMedia = key;
     m_utilityTitle = QStringLiteral("读取分区");
     emit activityChanged();
     emit logLine(QString(),
                   QStringLiteral("读取 %1 分区表：uuu -b list_parts.lst")
                       .arg(mediaDisplayName(key)));
-    m_uuu.listPartitions(scriptPath);
+    m_uuu.listPartitions(scriptPath, m_partitionUsb);
+}
+
+bool TaskManager::hasBoardTable(const QString& media) const
+{
+    return m_boardTable && !m_partitionUsb.isEmpty() && m_devices.size() == 1
+        && m_devices.first().usbPath == m_partitionUsb && m_devices.first().serial == m_partitionSerial
+        && media == m_partitionMedia && m_devices.first().protocol.compare("FB", Qt::CaseInsensitive) == 0;
 }
 
 // 写入 FAT 分区文件：uuu -b fat_write <文件> mmc <设备号:分区号> <目标文件名>（要求板子在 Fastboot）。
@@ -407,7 +419,12 @@ void TaskManager::writeFatFile(const QString& filePath, const QString& media,
     if (filePath.isEmpty() || !QFileInfo::exists(filePath))
         return;
     const QString key = media.isEmpty() ? QStringLiteral("sd") : media.toLower();
-    if (!mediaSupportsFat(key) || devicePartition.isEmpty())
+    const auto candidates = fatPartitions();
+    const QString var = key == "emmc" ? QStringLiteral("emmc_dev") : QStringLiteral("sd_dev");
+    if (!hasBoardTable(key) || !mediaSupportsFat(key) || devicePartition.isEmpty()
+        || std::none_of(candidates.begin(), candidates.end(), [&](const FatPartition& p) {
+               return p.writeArg(var) == devicePartition;
+           }))
         return;
     const QString name = targetName.isEmpty() ? QFileInfo(filePath).fileName() : targetName;
 
@@ -417,7 +434,7 @@ void TaskManager::writeFatFile(const QString& filePath, const QString& media,
     emit logLine(QString(),
                   QStringLiteral("写入 FAT 分区：uuu -b fat_write %1 mmc %2 %3")
                       .arg(QFileInfo(filePath).fileName(), devicePartition, name));
-    m_uuu.runUtility({QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
+    m_uuu.runUtility({QStringLiteral("-m"), m_partitionUsb, QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
                        QStringLiteral("-b"), QStringLiteral("fat_write"),
                        QFileInfo(filePath).absoluteFilePath(),
                        QStringLiteral("mmc"), devicePartition, name},
@@ -450,7 +467,7 @@ void TaskManager::flashScript(const QString& scriptPath, const QStringList& argu
         startScriptJob(device, scriptPath, arguments, media);
 }
 
-QString TaskManager::flashRelease(const QString& script, const QString& media, const QString& usb, const QString& version)
+QString TaskManager::flashSelectedScript(const QString& script, const QString& media, const QString& usb, const QString& version)
 {
     if (isFlashing() || m_uuu.isRunning() || isDetecting())
         return QStringLiteral("设备或 UUU 正忙，请稍后重试。");
@@ -467,8 +484,8 @@ QString TaskManager::flashRelease(const QString& script, const QString& media, c
                     return QStringLiteral("检测到的芯片 %1 与所选板型不匹配。").arg(device.chip);
             }
             m_lastBatch.clear();
-            startScriptJob(device, script, {}, media, version);
-            return QStringLiteral("已开始烧录版本 %1，USB %2。进度见烧录页。").arg(version, usb);
+            startScriptJob(device, script, {}, media, version, true);
+            return QStringLiteral("已开始烧录 %1，USB %2。进度见烧录页。").arg(version.isEmpty() ? QFileInfo(script).fileName() : version, usb);
         }
     }
     return QStringLiteral("设备已断开，请重新检测。");
@@ -477,7 +494,7 @@ QString TaskManager::flashRelease(const QString& script, const QString& media, c
 // 一台板子一个 uuu 进程：脚本模式带 -m <USB>；device.usbPath 为空时退回单任务、不加 -m。
 QString TaskManager::startScriptJob(const DeviceInfo& device, const QString& scriptPath,
                                     const QStringList& arguments, const QString& media,
-                                    const QString& version)
+                                    const QString& version, bool pinUsbPort)
 {
     auto* job = new Job;
     QString usbTag = device.usbPath;
@@ -530,17 +547,20 @@ QString TaskManager::startScriptJob(const DeviceInfo& device, const QString& scr
                              device.usbPath.isEmpty()
                                  ? QString()
                                  : QStringLiteral("，USB %1").arg(device.usbPath)));
-    job->uuu->startScript(scriptPath, arguments, device);
+    DeviceInfo filter = device;
+    if (pinUsbPort) filter.serial.clear(); // Explicit port selection must use -m even with duplicate serials.
+    job->uuu->startScript(scriptPath, arguments, filter);
     return id;
 }
 
-void TaskManager::cancel(const QString& taskId)
+bool TaskManager::cancel(const QString& taskId)
 {
     Job* job = m_jobs.value(taskId, nullptr);
     if (!job || job->task.state != TaskState::Running)
-        return;
+        return false;
     job->cancelRequested = true;
     job->uuu->cancel();
+    return true;
 }
 
 void TaskManager::cancelAll()
@@ -735,6 +755,11 @@ void TaskManager::replaceHistory(const TaskRecord& task)
 void TaskManager::onDevices(QVector<DeviceInfo> devices, QString error)
 {
     m_detecting = false;
+    if (devices.size() != 1 || devices.first().usbPath != m_partitionUsb
+        || devices.first().serial != m_partitionSerial || devices.first().protocol.compare("FB", Qt::CaseInsensitive)) {
+        m_boardTable = false;
+        m_partitionUsb.clear();
+    }
     m_devices = devices;
     m_detectError = error;
     m_detectErrorCode = classifyDetect(devices, error);
@@ -746,7 +771,8 @@ void TaskManager::onPartitions(QVector<FatPartition> partitions, QString error)
 {
     m_utility = false;
     m_listingParts = false;
-    if (!partitions.isEmpty()) {
+    m_boardTable = error.isEmpty() && !partitions.isEmpty();
+    if (m_boardTable) {
         // uuu 取到了板子的真实分区，用它覆盖镜像解析结果。
         m_partitions = partitions;
         m_partitionsError.clear();

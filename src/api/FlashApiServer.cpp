@@ -162,10 +162,21 @@ void FlashApiServer::handle(QTcpSocket* socket, const QByteArray& method, const 
     }
     if (method == "POST" && route == QLatin1String("/v1/cancel")) {
         const QJsonObject obj = QJsonDocument::fromJson(body).object();
-        if (obj.value(QStringLiteral("all")).toBool() || obj.value(QStringLiteral("taskId")).toString().isEmpty())
+        const auto all = obj.value(QStringLiteral("all"));
+        const auto id = obj.value(QStringLiteral("taskId"));
+        const bool bulk = all.isBool() && all.toBool() && id.isUndefined();
+        const bool single = (all.isUndefined() || (all.isBool() && !all.toBool()))
+            && id.isString() && !id.toString().trimmed().isEmpty();
+        if (!bulk && !single) {
+            reply(socket, 400, jsonBytes({{"ok", false}, {"error", "Specify taskId or all=true"}}));
+            return;
+        }
+        if (bulk)
             m_tasks->cancelAll();
-        else
-            m_tasks->cancel(obj.value(QStringLiteral("taskId")).toString());
+        else if (!m_tasks->cancel(id.toString())) {
+            reply(socket, 404, jsonBytes({{"ok", false}, {"error", "Running task not found"}}));
+            return;
+        }
         reply(socket, 200, jsonBytes({{QStringLiteral("ok"), true}}));
         return;
     }

@@ -154,7 +154,7 @@ QVector<FatPartition> OutputParser::parseMmcParts(const QString& text)
 
         bool ok = false;
         const int number = cols.first().toInt(&ok);
-        if (!ok || number <= 0)
+        if (!ok || number <= 0 || device < 0 || headerKind == 0)
             continue;
 
         FatPartition part;

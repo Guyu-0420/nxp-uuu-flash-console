@@ -90,7 +90,7 @@ QString resolveRef(const QVector<Param>& params, const QString& def)
 QString effectiveValue(const Param& param, const QMap<QString, QString>& values)
 {
     if (param.kind == Kind::Const)
-        return param.value;
+        return values.value(param.name).isEmpty() ? param.value : values.value(param.name);
     if (isChoice(param)) {
         const QString v = values.value(param.name);
         return v.isEmpty() ? param.value : v;

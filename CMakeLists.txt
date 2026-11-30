@@ -180,6 +180,17 @@ include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
 
+    add_executable(operation-scope-tests
+        tests/OperationScopeTest.cpp src/api/FlashApiServer.cpp src/task/TaskManager.cpp
+        src/config/AppConfig.cpp src/task/PartitionTable.cpp src/uuu/OutputParser.cpp
+        src/uuu/UUUAdapter.cpp)
+    target_include_directories(operation-scope-tests PRIVATE src)
+    target_link_libraries(operation-scope-tests PRIVATE Qt6::Test Qt6::Network)
+    add_test(NAME operation-scope-tests COMMAND operation-scope-tests)
+    if(WIN32)
+        uvs_copy_runtime_dlls(operation-scope-tests)
+    endif()
+
     add_executable(release-store-tests tests/ReleaseStoreTest.cpp src/task/ReleaseStore.cpp)
     target_include_directories(release-store-tests PRIVATE src)
     target_link_libraries(release-store-tests PRIVATE Qt6::Test)

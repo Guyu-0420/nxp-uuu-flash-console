@@ -20,7 +20,7 @@ public:
     void setTimeoutSeconds(int seconds);
 
     void listDevices();
-    void listPartitions(const QString& scriptPath);
+    void listPartitions(const QString& scriptPath, const QString& usb);
     void start(const DeviceInfo& device, const FlashRequest& request);
     // 定制脚本烧录：走 Flash 模式（阶段解析 + 超时 + 证据判定），命令为
     // `[-ms <序列号>|-m <USB>] -b <脚本> <参数...>`；device 非空时只烧这一台。

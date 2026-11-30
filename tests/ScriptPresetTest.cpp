@@ -18,6 +18,7 @@ private slots:
     void enumOptionsAndDefault();
     void modeOptionsKeyLabel();
     void constIsFixed();
+    void partitionTargets();
     void conditionalBlocks();
     void bracedSubstitution();
     void conditionalVisibility();
@@ -503,4 +504,34 @@ void ScriptPresetTest::fileRoleHeuristics()
         QStringLiteral("C:/x/imx-boot-imx95-19x19-lpddr5-evk-sd.bin-flash_a55")));
     QVERIFY(!ScriptPreset::looksLikeBootloader(
         QStringLiteral("C:/x/imx-image-full-imx8mpevk.wic")));
+}
+
+void ScriptPresetTest::partitionTargets()
+{
+    const auto presets = ScriptPreset::loadDir(QStringLiteral(PRESET_DIR));
+    bool boot = false, kernel = false;
+    for (const auto& p : presets) {
+        if (p.id == "05_part_bootloader") {
+            boot = true;
+            for (const QString medium : {QStringLiteral("sd"), QStringLiteral("emmc")}) {
+                const bool sd = medium == "sd";
+                const auto script = ScriptPreset::render(p, {{"_target_medium", medium}});
+                QVERIFY(script.contains(sd ? "mmc dev ${sd_dev}" : "mmc dev ${emmc_dev}"));
+                QVERIFY(!script.contains(sd ? "${emmc_dev}" : "${sd_dev}"));
+                QVERIFY(script.contains("else false"));
+                QCOMPARE(script.contains("mmc partconf"), !sd);
+                QVERIFY(!script.contains("mmc dev 0"));
+            }
+        }
+        if (p.id == "06_part_kernel_dtb") {
+            kernel = true;
+            for (bool inlineFiles : {true, false}) {
+                const auto script = ScriptPreset::render(p, {{"_mmc_dev","3"},{"_boot_part","2"},
+                    {"_dtb_name","custom.dtb"},{"_update_dtb","yes"}}, inlineFiles);
+                QVERIFY(script.contains("fatwrite mmc 3:2"));
+                QVERIFY(script.contains("setenv fdtfile custom.dtb"));
+            }
+        }
+    }
+    QVERIFY(boot && kernel);
 }

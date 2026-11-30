@@ -28,9 +28,9 @@ public:
     void flashScript(const QString& scriptPath, const QStringList& arguments,
                      const QString& media = QString());
     // 手动发一条 U-Boot 命令：uuu -t <秒> FB: ucmd <命令>。设备须停在 Fastboot。
-    QString flashRelease(const QString& script, const QString& media, const QString& usb, const QString& version);
+    QString flashSelectedScript(const QString& script, const QString& media, const QString& usb, const QString& version = {});
     void sendManualCommand(const QString& command);
-    void cancel(const QString& taskId);
+    bool cancel(const QString& taskId);
     void cancelAll();
     bool isFlashTarget(const DeviceInfo& device) const;
     // 脚本烧录可选设备：串行下载的已配置芯片，或已进入 Fastboot 的 NXP 板子
@@ -59,6 +59,7 @@ public:
     QVector<FatPartition> fatPartitions() const;
     QString partitionsError() const;
     bool isListingPartitions() const;
+    bool hasBoardTable(const QString& media) const;
     bool isQuitting() const;
 
 signals:
@@ -81,7 +82,7 @@ private:
     // 脚本烧录的单台任务（带 -m）；device.usbPath 为空时退回不加 -m 的单进程。
     QString startScriptJob(const DeviceInfo& device, const QString& scriptPath,
                            const QStringList& arguments, const QString& media,
-                           const QString& version = {});
+                           const QString& version = {}, bool pinUsbPort = false);
     void onJobOutput(const QString& id, const QString& line);
     void onJobStage(const QString& id, TaskStage stage, int percent);
     void onJobFinished(const QString& id, int exitCode, bool success, FlashError error);
@@ -110,6 +111,10 @@ private:
     QString m_detectError;
     FlashError m_detectErrorCode = FlashError::None;
     QString m_partitionsError;
+    QString m_partitionUsb;
+    QString m_partitionSerial;
+    QString m_partitionMedia;
+    bool m_boardTable = false;
     bool m_utility = false;
     bool m_listingParts = false;
     QString m_utilityTitle;

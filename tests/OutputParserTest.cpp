@@ -257,6 +257,7 @@ void OutputParserTest::parsesMmcPartsGptHasNoFatType()
 void OutputParserTest::emptyMmcPartsHasNoPartitions()
 {
     QCOMPARE(OutputParser::parseMmcParts(QString()).size(), 0);
+    QVERIFY(OutputParser::parseMmcParts(QStringLiteral("1 16384 262144 12345678-01 0c Boot")).isEmpty());
     QCOMPARE(OutputParser::fatPartitions({}).size(), 0);
 }
 

@@ -4,7 +4,6 @@ uuu_version 1.5.165
 # @title 单分区更新 - 仅更新 Bootloader
 # @file _flash.bin | 新版引导镜像文件
 # @mode _target_medium [emmc] | options: emmc:eMMC 卡, sd:SD 卡 | 目标介质
-# @const _mmc_dev [0] | MMC 控制器总线号
 # @const _emmc_ack [0] | eMMC Boot ACK 配置位
 
 SDP: boot -f "${_flash.bin}" -scanlimited 0x800000
@@ -15,13 +14,17 @@ SDPV: write -f "${_flash.bin}" -skipspl -scanterm -scanlimited 0x800000
 SDPV: jump -scanlimited 0x800000
 
 FB: ucmd setenv fastboot_dev mmc
-FB: ucmd setenv mmcdev ${_mmc_dev}
-FB: ucmd mmc dev ${_mmc_dev}
+# @if _target_medium == sd
+FB: ucmd if test -n "${sd_dev}"; then mmc dev ${sd_dev} && setenv mmcdev ${sd_dev}; else false; fi
+# @endif
+# @if _target_medium == emmc
+FB: ucmd if test -n "${emmc_dev}"; then mmc dev ${emmc_dev} && setenv mmcdev ${emmc_dev}; else false; fi
+# @endif
 FB: flash -scanterm -scanlimited 0x800000 bootloader "${_flash.bin}"
 
 # @if _target_medium == emmc
 FB: ucmd if env exists emmc_ack; then ; else setenv emmc_ack ${_emmc_ack}; fi;
-FB: ucmd mmc partconf ${_mmc_dev} ${emmc_ack} 1 0
+FB: ucmd mmc partconf ${emmc_dev} ${emmc_ack} 1 0
 # @endif
 
 FB: done

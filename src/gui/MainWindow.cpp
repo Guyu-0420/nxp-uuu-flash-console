@@ -2033,7 +2033,10 @@ void MainWindow::flashPreset()
     m_utilityResult->clear();
     // 目标介质传给后台：SD 卡流程不做 eMMC 专属的 saveenv/partconf 修复。
     const QString media = presetValues().value(QStringLiteral("_target_medium")).toLower();
-    m_tasks.flashScript(path, QStringList(), media);
+    if (preset.group == QStringLiteral("单分区更新"))
+        flashSelectedScript(path, media);
+    else
+        m_tasks.flashScript(path, QStringList(), media);
 }
 
 // 「保存脚本…」：把生成的脚本另存到别处。
@@ -2074,7 +2077,25 @@ void MainWindow::importPresetScript()
     m_utilityResult->clear();
     m_log->appendPlainText(QStringLiteral("导入脚本烧录：%1")
                                .arg(QDir::toNativeSeparators(path)));
-    m_tasks.flashScript(path, QStringList());
+    flashSelectedScript(path, {});
+}
+
+void MainWindow::flashSelectedScript(const QString& path, const QString& media)
+{
+    QStringList ports;
+    for (const auto& device : m_tasks.devices())
+        if (m_tasks.isScriptTarget(device) && !device.usbPath.isEmpty())
+            ports << device.usbPath;
+    if (ports.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("单板烧录"), QStringLiteral("请先连接并检测目标板。"));
+        return;
+    }
+    bool ok = false;
+    const QString port = QInputDialog::getItem(this, QStringLiteral("单板烧录"),
+        QStringLiteral("脚本 %1，只写入选定的 USB 设备：").arg(QFileInfo(path).fileName()),
+        ports, 0, false, &ok);
+    if (ok)
+        m_utilityResult->setText(m_tasks.flashSelectedScript(path, media, port));
 }
 
 // 「发送命令」：把输入框里的一条 U-Boot 命令发给停在 Fastboot 的板子。
@@ -2459,8 +2480,7 @@ void MainWindow::openScriptDoc()
 // fatwrite 的 u-boot 设备变量：SD → ${sd_dev}，eMMC → ${emmc_dev}（由 u-boot 展开）。
 QString MainWindow::fatDeviceVar() const
 {
-    return currentMedia() == QLatin1String("emmc") ? QStringLiteral("${emmc_dev}")
-                                                : QStringLiteral("${sd_dev}");
+    return currentMedia() == QLatin1String("emmc") ? QStringLiteral("emmc_dev") : QStringLiteral("sd_dev");
 }
 
 // 刷新 FAT 分区列表：主机侧解析所选 wic 镜像；板子在 Fastboot 时再用 mmc part 覆盖。
@@ -2480,7 +2500,7 @@ void MainWindow::refreshFatPartitions()
 QString MainWindow::fatPartsKey() const
 {
     const QVector<DeviceInfo> devices = m_tasks.devices();
-    const QString usb = devices.size() == 1 ? devices.first().usbPath : QString();
+    const QString usb = devices.size() == 1 ? devices.first().usbPath + "|" + devices.first().serial + "|" + devices.first().protocol : QString();
     return usb + QLatin1Char('|') + currentMedia() + QLatin1Char('|') + m_linuxEdit->text();
 }
 
@@ -2507,16 +2527,18 @@ void MainWindow::onFatFileChosen(const QString& path)
             "写入 FAT 分区要求设备停在 Fastboot。整卡烧录结束且未断电时即处于该状态。"));
         return;
     }
-    const QVector<FatPartition> fat = m_tasks.fatPartitions();
-    if (fat.isEmpty()) {
-        // 还没读到分区（或识别不出 FAT）：先读，读到后自动写入。
-        m_pendingFatFile = path;
-        m_fatStatus->setText(QStringLiteral("正在读取分区，读到后自动写入…"));
-        refreshFatPartitions();
+    if (!m_tasks.hasBoardTable(media) || m_fatPartBox->currentIndex() < 0) {
+        m_fatStatus->setText(QStringLiteral("请先读取板端分区并选择已识别的 FAT 分区，再选择文件。"));
         return;
     }
-    // 分区已读到：写入「FAT 分区」当前所选（默认第一个）。
-    writeFat(path, m_fatPartBox->currentData().toString());
+    const QString key = fatPartsKey();
+    const QString partition = m_fatPartBox->currentData().toString();
+    const QString summary = QStringLiteral("USB %1 · %2 · %3\n写入或覆盖文件：%4")
+        .arg(devices.first().usbPath, mediaDisplayName(media), m_fatPartBox->currentText(), QFileInfo(path).fileName());
+    if (QMessageBox::question(this, QStringLiteral("确认 FAT 文件写入"), summary,
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes
+        && key == fatPartsKey() && m_tasks.hasBoardTable(media))
+        writeFat(path, partition);
 }
 
 void MainWindow::onFatWriteClicked()
@@ -2550,34 +2572,16 @@ void MainWindow::onPartitionsChanged()
             m_fatPartBox->addItem(part.display(), part.writeArg(fatDeviceVar()));
     }
 
-    if (fat.size() == 1) {
-        m_fatPartBox->setVisible(false);
-        m_fatStatus->setText(QStringLiteral("检测到 1 个 FAT 分区：%1。拖入文件即写入。")
-                                 .arg(fat.first().display()));
-    } else if (fat.size() > 1) {
-        m_fatPartBox->setVisible(true);
-        m_fatStatus->setText(QStringLiteral(
-            "检测到 %1 个 FAT 分区。先选择目标分区，再拖入或使用「选择文件写入…」。")
-            .arg(fat.size()));
-    } else if (!all.isEmpty()) {
-        m_fatPartBox->setVisible(true);
-        m_fatStatus->setText(QStringLiteral(
-            "未能按类型识别 FAT 分区，已列出全部 %1 个分区，请选择目标。").arg(all.size()));
-    } else {
-        m_fatPartBox->setVisible(false);
-        const QString error = m_tasks.partitionsError();
-        m_fatStatus->setText(error.isEmpty()
-            ? QStringLiteral("未读到分区。设备停在 Fastboot 时可执行「读取分区」。")
-            : QStringLiteral("读取分区失败：%1").arg(error));
-    }
-
-    // 拖入的文件已就绪 → 写入当前所选分区。
-    if (!m_pendingFatFile.isEmpty() && !shown.isEmpty()) {
-        const QString path = m_pendingFatFile;
-        m_pendingFatFile.clear();
-        writeFat(path, m_fatPartBox->currentData().toString());
-        return;
-    }
+    const bool live = m_tasks.hasBoardTable(currentMedia());
+    m_fatPartBox->setVisible(!shown.isEmpty());
+    if (fat.size() != 1 || !live)
+        m_fatPartBox->setCurrentIndex(-1);
+    if (live && !fat.isEmpty())
+        m_fatStatus->setText(QStringLiteral("板端实读：%1 个 FAT 分区。选择分区和文件后确认写入。").arg(fat.size()));
+    else if (live)
+        m_fatStatus->setText(QStringLiteral("板端实读：未识别到 FAT 分区，不能写入。"));
+    else
+        m_fatStatus->setText(QStringLiteral("暂无板端实读结果；镜像分区仅供参考。%1").arg(m_tasks.partitionsError()));
     updateUi();
 }
 
@@ -4274,8 +4278,8 @@ void MainWindow::updateUi()
         m_fatReadBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
                                   && fbDevice);
         m_fatWriteBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
-                                   && fbDevice && fatOk);
-        m_fatDrop->setActive(fbDevice && fatOk && !flashing && !extracting && !utilityRunning);
+                                   && fbDevice && fatOk && m_tasks.hasBoardTable(media) && !m_tasks.fatPartitions().isEmpty());
+        m_fatDrop->setActive(fbDevice && fatOk && m_tasks.hasBoardTable(media) && !m_tasks.fatPartitions().isEmpty() && !flashing && !extracting && !utilityRunning);
     }
     if (m_fatMedia)
         m_fatMedia->setText(QStringLiteral("目标介质：%1。")

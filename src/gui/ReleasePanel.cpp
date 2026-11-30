@@ -226,7 +226,7 @@ QWidget* createReleasePanel(TaskManager& tasks, QWidget* parent, std::function<R
             auto port = QInputDialog::getItem(panel, QStringLiteral("确认本地烧录"),
                 QStringLiteral("版本 %1 将写入以下 USB 设备").arg(id), ports, 0, false, &ok);
             if (ok)
-                status->setText(tasks.flashRelease(
+                status->setText(tasks.flashSelectedScript(
                     src.filePath(meta.value("entry").toString()), meta.value("media").toString(), port, id));
         });
     });
