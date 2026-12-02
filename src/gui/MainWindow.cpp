@@ -425,6 +425,10 @@ void MainWindow::buildUi()
     m_dot = new QLabel;
     m_dot->setFixedSize(10, 10);
     deviceRow->addWidget(m_dot, 0, Qt::AlignVCenter);
+    auto connectionState = new QLabel;
+    connectionState->setObjectName(QStringLiteral("connectionState"));
+    connectionState->setStyleSheet(QStringLiteral("font-weight:600;"));
+    deviceRow->addWidget(connectionState);
     deviceRow->addWidget(fieldPair(QStringLiteral("状态"), &m_chip));
     m_protocol = new QLabel;
     m_usb = new QLabel;
@@ -653,7 +657,7 @@ void MainWindow::buildUi()
     fatActions->setSpacing(8);
     fatActions->addWidget(m_fatReadBtn);
     fatActions->addStretch(1);
-    fatActions->addWidget(m_fatConfirmBtn);
+
     fatLayout->addLayout(fatActions);
 
     connect(m_fatReadBtn, &QPushButton::clicked, this, &MainWindow::refreshFatPartitions);
@@ -686,7 +690,7 @@ void MainWindow::buildUi()
     auto opRow = new QHBoxLayout;
     opRow->addWidget(new QLabel(QStringLiteral("烧录方式")));
     m_opBox = new QComboBox;
-    m_opBox->addItem(QStringLiteral("整卡烧录"), QStringLiteral("all"));
+    m_opBox->addItem(QStringLiteral("整机烧录"), QStringLiteral("all"));
     m_opBox->addItem(QStringLiteral("分区烧录"), QStringLiteral("fat"));
     m_opBox->setToolTip(QStringLiteral(
         "整卡烧录：写启动文件与系统镜像；分区烧录：只写文件到 FAT 分区。"));
@@ -695,7 +699,7 @@ void MainWindow::buildUi()
     // 分区烧录的分区/文件选择就放在烧录方式下面，选中才显示。
     taskLayout->addWidget(m_fatBox);
 
-    m_jobKind = new QLabel(QStringLiteral("整卡烧录"));
+    m_jobKind = new QLabel(QStringLiteral("整机烧录"));
     m_jobKind->setStyleSheet(QStringLiteral("font-size:13px;font-weight:600;color:#101828;"));
     m_jobDetail = new QLabel;
     m_jobDetail->setWordWrap(true);
@@ -704,17 +708,19 @@ void MainWindow::buildUi()
     m_jobScript->setWordWrap(true);
     m_jobScript->setStyleSheet(QStringLiteral("color:#667085;"));
     taskLayout->addWidget(m_jobKind);
+    m_jobKind->hide();
     taskLayout->addWidget(m_jobDetail);
     taskLayout->addWidget(m_jobScript);
+    m_jobScript->hide();
     auto actions = new QHBoxLayout;
-    m_startBtn = new QPushButton(QStringLiteral("开始整卡烧录"));
+    m_startBtn = new QPushButton(QStringLiteral("开始整机烧录"));
     m_startBtn->setObjectName(QStringLiteral("startButton"));
     m_startBtn->setMinimumHeight(48);
     m_startBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_cancelBtn = new QPushButton(QStringLiteral("取消"));
     actions->addWidget(m_startBtn, 1);
+    actions->addWidget(m_fatConfirmBtn, 1);
     actions->addWidget(m_cancelBtn);
-    taskLayout->addLayout(actions);
 
     // 阶段条 + 进度条：放在三个烧录方式下面，右列留给烧录脚本。
     auto progressBox = new QGroupBox(QStringLiteral("烧录进度"));
@@ -742,12 +748,12 @@ void MainWindow::buildUi()
     m_progress->setFormat(QStringLiteral("当前步骤 %p%"));
     progressLayout->addWidget(m_progress);
     // 烧录进度放在三个烧录方式下面。
-    taskLayout->addWidget(progressBox);
+
 
     m_result = new QLabel(QStringLiteral("—"));
     m_result->setWordWrap(true);
     m_result->setStyleSheet(QStringLiteral("font-weight:400;"));
-    taskLayout->addWidget(m_result);
+
 
     m_bootCheck = new QCheckBox(QStringLiteral("已断电，从介质启动，串口能进入系统"));
     m_bootCheck->setVisible(false);
@@ -791,6 +797,17 @@ void MainWindow::buildUi()
     columns->setContentsMargins(0, 0, 0, 0);
     columns->setSpacing(10);
     columns->addWidget(leftCol, 3);
+    auto scriptToggle = new QToolButton;
+    scriptToggle->setText(QStringLiteral("查看烧录脚本"));
+    scriptToggle->setCheckable(true);
+    scriptToggle->setArrowType(Qt::RightArrow);
+    scriptToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    jobScriptBox->setVisible(false);
+    connect(scriptToggle, &QToolButton::toggled, this, [jobScriptBox, scriptToggle](bool shown) {
+        jobScriptBox->setVisible(shown);
+        scriptToggle->setArrowType(shown ? Qt::DownArrow : Qt::RightArrow);
+    });
+    taskLayout->insertWidget(0, scriptToggle);
     columns->addWidget(jobScriptBox, 2);
 
     // 整个页面放进滚动区：窗口变小时内部滚动，各模块保持自然尺寸，不互相挤压。
@@ -806,6 +823,14 @@ void MainWindow::buildUi()
     m_flashScroll->setWidget(flashPage);
     m_flashScroll->setMinimumHeight(200);
     flashLayout->addWidget(m_flashScroll, 1);
+    auto footer = new QWidget;
+    auto footerLayout = new QVBoxLayout(footer);
+    footerLayout->setContentsMargins(0, 4, 0, 0);
+    footerLayout->setSpacing(4);
+    footerLayout->addWidget(progressBox);
+    footerLayout->addWidget(m_result);
+    footerLayout->addLayout(actions);
+    flashLayout->addWidget(footer);
 
     // 调试工具开关放在面板上方：展开的面板在开关下方，不会“弹在上面”。
     auto diagnosticsRow = new QHBoxLayout;
@@ -1064,7 +1089,7 @@ void MainWindow::buildUi()
     // 列表的 sizeHint 高度是“显示全部条目”，不限定会把窗口最小高度撑到 ~680。
     m_guideList->setMinimumHeight(120);
     m_guideList->addItems({
-        QStringLiteral("整卡烧录"),
+        QStringLiteral("整机烧录"),
         QStringLiteral("启动镜像"),
         QStringLiteral("FAT 写入"),
         QStringLiteral("脚本"),
@@ -4329,10 +4354,10 @@ void MainWindow::updateUi()
                 .arg(bootVersion, linuxVersion));
     } else if (!bootVersion.isEmpty()) {
         m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-        m_versionHint->setText(QStringLiteral("版本：%1").arg(bootVersion));
+        m_versionHint->setText(QStringLiteral("启动文件版本：%1").arg(bootVersion));
     } else if (!linuxVersion.isEmpty()) {
         m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-        m_versionHint->setText(QStringLiteral("版本：%1").arg(linuxVersion));
+        m_versionHint->setText(QStringLiteral("系统镜像版本：%1").arg(linuxVersion));
     } else if (QFileInfo::exists(m_bootEdit->text())) {
         m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
         m_versionHint->setText(QStringLiteral("文件已就绪。"));
@@ -4546,6 +4571,11 @@ void MainWindow::updateUi()
         hint = hint.isEmpty() ? fbHint : hint + QLatin1Char('\n') + fbHint;
     }
 
+    if (auto state = findChild<QLabel*>(QStringLiteral("connectionState"))) {
+        state->setText(devices.isEmpty() ? QStringLiteral("未连接")
+            : fbDevice ? QStringLiteral("已连接 · 可更新文件") : QStringLiteral("已连接"));
+        state->setStyleSheet(QStringLiteral("font-weight:600;color:%1;").arg(dot));
+    }
     m_chip->setText(chip);
     m_protocol->setText(protocol);
     m_usb->setText(usb);
@@ -4572,9 +4602,9 @@ void MainWindow::updateUi()
                       ? m_scriptChoice
                       : chipCfg.scripts.value(media, chipCfg.script)));
     const QString op = currentOp();
-    QString kind = QStringLiteral("整卡烧录");
+    QString kind = QStringLiteral("整机烧录");
     QString detail = QStringLiteral("写入启动文件与系统镜像到%1，覆盖目标介质。").arg(where);
-    QString button = QStringLiteral("开始整卡烧录");
+    QString button = QStringLiteral("开始整机烧录");
     if (op == QStringLiteral("fat")) {
         kind = QStringLiteral("分区烧录");
         detail = QStringLiteral("写入文件到%1的 FAT 分区根目录。").arg(where);
@@ -4600,10 +4630,11 @@ void MainWindow::updateUi()
     // 分区烧录的动作在「更新启动分区文件」面板里（读取板卡分区 / 确认写入）；
     // 底部的分区说明和开始按钮与它重复，分区烧录时隐藏，整卡烧录仍用这个大按钮。
     const bool fatMode = op == QStringLiteral("fat");
-    m_jobKind->setVisible(!fatMode);
+    m_jobKind->setVisible(false);
     m_jobDetail->setVisible(!fatMode);
-    m_jobScript->setVisible(!fatMode);
+    m_jobScript->setVisible(false);
     m_startBtn->setVisible(!fatMode);
+    m_fatConfirmBtn->setVisible(fatMode);
     if (utilityRunning)
         m_progress->setValue(m_utilityPercent >= 0 ? m_utilityPercent : 0);
     QString step = banner;
@@ -4688,6 +4719,8 @@ void MainWindow::updateUi()
         const bool bootloaderOk = QFileInfo::exists(m_bootEdit->text());
         m_enterBootloaderBtn->setEnabled(!flashing && !detecting && !extracting
                                          && !utilityRunning && bootloaderOk);
+        m_enterBootloaderBtn->setVisible(currentOp() == QStringLiteral("fat"));
+        m_enterBootloaderStatus->setVisible(currentOp() == QStringLiteral("fat"));
         if (utilityRunning
             && m_tasks.utilityTitle() == QStringLiteral("进入 Bootloader"))
             m_enterBootloaderStatus->setText(QStringLiteral("正在进入 Bootloader…进入后可烧录分区。"));
