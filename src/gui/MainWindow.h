@@ -43,7 +43,7 @@ protected:
 
 private:
     struct FlashDiagnostic {
-        QToolButton* toggle = nullptr;
+        QPushButton* toggle = nullptr;
         QWidget* panel = nullptr;
     };
 
@@ -93,11 +93,11 @@ private:
     QString fatTargetName();
     QString serialPartitionText() const;
     void writeFat(const QString& path, const QString& partitionId, const QString& targetName);
-    void onScriptChanged(int index);
-    void chooseCustomScript();
     void showScriptContents();
+    void showFlashLog();
     void openScriptDoc();
-    void updateScriptBox();
+    void updateScriptLabel();
+    QString scriptNameForMedia(const QString& media);
     QString currentMedia() const;
     // 当前烧录方式：all（整卡烧录）/ fat（分区烧录，写 FAT 分区文件）。
     QString currentOp() const;
@@ -158,8 +158,8 @@ private:
 
     QLabel* m_banner = nullptr;
     QWidget* m_homeTab = nullptr;   // 首页：仅功能入口，不显示顶部步骤横幅
+    QPushButton* m_backHomeBtn = nullptr;  // 功能页返回「功能选择」
     QLabel* m_dot = nullptr;
-    QLabel* m_chip = nullptr;
     QLabel* m_protocol = nullptr;
     QLabel* m_usb = nullptr;
     QLabel* m_hint = nullptr;
@@ -175,13 +175,8 @@ private:
     QPushButton* m_linuxBrowse = nullptr;
     QComboBox* m_boardBox = nullptr;
     QComboBox* m_mediaBox = nullptr;
-    QComboBox* m_scriptBox = nullptr;
-    QPushButton* m_scriptUploadBtn = nullptr;
+    QLabel* m_scriptLabel = nullptr;   // 脚本名（由目标介质决定，只读）
     QPushButton* m_scriptShowBtn = nullptr;
-    QLabel* m_scriptHint = nullptr;
-    QString m_scriptChoice;      // 选中的内置脚本名；空 = 跟随介质默认
-    QString m_customScriptPath;   // 自定义 .lst 脚本路径；非空时优先
-    QString m_scriptKey;
     QComboBox* m_fatPartBox = nullptr;
     QLabel* m_fatStatus = nullptr;
     QLabel* m_fatDevice = nullptr;
@@ -241,6 +236,7 @@ private:
     QPushButton* m_manualSendBtn = nullptr;
     QPushButton* m_verifyBtn = nullptr;
     QPushButton* m_resetBtn = nullptr;
+    QPushButton* m_logBtn = nullptr;
     QLabel* m_utilityResult = nullptr;
     int m_utilityPercent = -1;        // utility 进度百分比（-1 = 未知）
     QTimer* m_utilityTimer = nullptr;  // utility 运行时每秒刷新一次状态

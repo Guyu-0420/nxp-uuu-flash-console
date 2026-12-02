@@ -14,6 +14,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -404,12 +405,15 @@ void MainWindow::buildUi()
     titleCol->setSpacing(1);
     auto appTitle = new QLabel(QStringLiteral("NXP UUU Flash Console"));
     appTitle->setStyleSheet(QStringLiteral("font-size:13px;font-weight:600;color:#101828;"));
-    auto appSubtitle = new QLabel(QStringLiteral("状态栏显示当前步骤"));
-    appSubtitle->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     titleCol->addWidget(appTitle);
-    titleCol->addWidget(appSubtitle);
     header->addLayout(titleCol);
     header->addStretch(1);
+    m_backHomeBtn = new QPushButton(QStringLiteral("← 功能选择"));
+    m_backHomeBtn->setVisible(false);
+    connect(m_backHomeBtn, &QPushButton::clicked, this, [this] {
+        if (m_homeTab) m_tabs->setCurrentWidget(m_homeTab);
+    });
+    header->addWidget(m_backHomeBtn, 0, Qt::AlignVCenter);
     root->addLayout(header);
 
     m_banner = new QLabel(QStringLiteral("步骤 1：拨码置于串行下载，USB 接下载口，上电。"));
@@ -429,7 +433,6 @@ void MainWindow::buildUi()
     connectionState->setObjectName(QStringLiteral("connectionState"));
     connectionState->setStyleSheet(QStringLiteral("font-weight:600;"));
     deviceRow->addWidget(connectionState);
-    deviceRow->addWidget(fieldPair(QStringLiteral("状态"), &m_chip));
     m_protocol = new QLabel;
     m_usb = new QLabel;
     deviceRow->addWidget(fieldPair(QStringLiteral("协议"), &m_protocol));
@@ -458,7 +461,7 @@ void MainWindow::buildUi()
     configForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     configForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     configForm->setHorizontalSpacing(16);
-    configForm->setVerticalSpacing(6);
+    configForm->setVerticalSpacing(4);
 
     m_boardBox = new QComboBox;
     configForm->addRow(QStringLiteral("板型"), m_boardBox);
@@ -515,39 +518,20 @@ void MainWindow::buildUi()
         if (!m_mediaBox->currentData().isValid())
             return;
         m_tasks.config().setMediaId(m_mediaBox->currentData().toString());
-        // 换介质时脚本回到该介质的默认脚本（自定义脚本不受影响）。
-        if (m_customScriptPath.isEmpty())
-            m_scriptChoice.clear();
         updateUi();
     });
 
-    // 「脚本」行：默认跟随目标介质，可改成该芯片的其它内置脚本或自定义 .lst。
-    m_scriptBox = new QComboBox;
-    m_scriptBox->setToolTip(QStringLiteral(
-        "默认用配置文件里该介质的脚本。选「自定义脚本文件…」才会改用一个 .lst。"));
+    // 「脚本」行：脚本由目标介质决定，不能手选；只提供查看。
+    m_scriptLabel = new QLabel(QStringLiteral("—"));
+    m_scriptLabel->setToolTip(QStringLiteral("脚本由目标介质决定，来自配置文件。"));
     m_scriptShowBtn = new QPushButton(QStringLiteral("查看脚本…"));
-    m_scriptShowBtn->setToolTip(QStringLiteral(
-        "看当前脚本的实际内容：自定义 .lst 用默认程序打开；内置脚本用 uuu -bshow 打印到日志。"));
-    m_scriptUploadBtn = new QPushButton(QStringLiteral("上传自定义脚本…"));
-    m_scriptUploadBtn->setToolTip(QStringLiteral(
-        "选择本机的 .lst 脚本文件，用它代替配置文件里的脚本（优先级最高）。"));
-    m_scriptHint = new QLabel;
-    m_scriptHint->setWordWrap(true);
-    m_scriptHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+    m_scriptShowBtn->setToolTip(QStringLiteral("用 uuu -bshow 把当前脚本打到日志。"));
     auto scriptRow = new QHBoxLayout;
     scriptRow->setSpacing(8);
-    scriptRow->addWidget(m_scriptBox, 1);
+    scriptRow->addWidget(m_scriptLabel, 1);
     scriptRow->addWidget(m_scriptShowBtn);
-    scriptRow->addWidget(m_scriptUploadBtn);
-    auto scriptWrap = new QVBoxLayout;
-    scriptWrap->setSpacing(2);
-    scriptWrap->addLayout(scriptRow);
-    scriptWrap->addWidget(m_scriptHint);
-    configForm->addRow(QStringLiteral("脚本"), scriptWrap);
-    connect(m_scriptBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &MainWindow::onScriptChanged);
+    configForm->addRow(QStringLiteral("脚本"), scriptRow);
     connect(m_scriptShowBtn, &QPushButton::clicked, this, &MainWindow::showScriptContents);
-    connect(m_scriptUploadBtn, &QPushButton::clicked, this, &MainWindow::chooseCustomScript);
 
     m_extractTimer = new QTimer(this);
     m_extractTimer->setInterval(1000);
@@ -686,17 +670,11 @@ void MainWindow::buildUi()
     enterBootRow->addWidget(m_enterBootloaderStatus, 1);
     taskLayout->addLayout(enterBootRow);
 
-    // 步骤 2：烧录方式（整卡烧录 / 分区烧录）。
-    auto opRow = new QHBoxLayout;
-    opRow->addWidget(new QLabel(QStringLiteral("烧录方式")));
-    m_opBox = new QComboBox;
+    // 烧录方式由首页功能入口决定（整机烧录 / 更新启动分区文件），这里不再提供下拉选择。
+    m_opBox = new QComboBox(this);
     m_opBox->addItem(QStringLiteral("整机烧录"), QStringLiteral("all"));
     m_opBox->addItem(QStringLiteral("分区烧录"), QStringLiteral("fat"));
-    m_opBox->setToolTip(QStringLiteral(
-        "整机烧录写入系统镜像。分区文件更新只写入选定的启动分区文件。"));
-    opRow->addWidget(m_opBox, 1);
-    taskLayout->addLayout(opRow);
-    // 分区烧录的分区/文件选择就放在烧录方式下面，选中才显示。
+    m_opBox->hide();
     taskLayout->addWidget(m_fatBox);
 
     m_jobKind = new QLabel(QStringLiteral("整机烧录"));
@@ -710,6 +688,7 @@ void MainWindow::buildUi()
     taskLayout->addWidget(m_jobKind);
     m_jobKind->hide();
     taskLayout->addWidget(m_jobDetail);
+    m_jobDetail->hide();
     taskLayout->addWidget(m_jobScript);
     m_jobScript->hide();
     auto actions = new QHBoxLayout;
@@ -759,21 +738,23 @@ void MainWindow::buildUi()
     m_bootCheck->setVisible(false);
     taskLayout->addWidget(m_bootCheck);
 
-    // 烧录完停在 Fastboot 时用：读回校验 / 重启设备。
+    // 烧录完停在 Fastboot 时用：读回校验 / 重启设备；「烧录日志」查看历史记录。
     auto utilityRow = new QHBoxLayout;
     utilityRow->addWidget(m_verifyBtn);
     utilityRow->addWidget(m_resetBtn);
+    m_logBtn = new QPushButton(QStringLiteral("烧录日志"));
+    m_logBtn->setToolTip(QStringLiteral("查看本机保存的历次烧录记录。"));
+    utilityRow->addWidget(m_logBtn);
     utilityRow->addStretch(1);
     taskLayout->addLayout(utilityRow);
+    connect(m_logBtn, &QPushButton::clicked, this, &MainWindow::showFlashLog);
     taskLayout->addWidget(m_utilityResult);
 
-    m_sdInfo = new QLabel;
+    m_sdInfo = new QLabel(taskBox);
     m_sdInfo->setWordWrap(true);
-    m_sdInfo->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-    m_sdInfo->setToolTip(QStringLiteral("来自本机的烧录记录（tasks.json），不是从 SD 卡读取。"));
-    taskLayout->addWidget(m_sdInfo);
+    m_sdInfo->hide();
 
-    // 右列只放实际烧录脚本：自定义 .lst 显示文件内容，内置脚本显示要执行的 uuu 命令。
+    // 右列只放实际烧录脚本：显示目标介质决定的内置脚本正文。
     auto jobScriptBox = new QGroupBox(QStringLiteral("烧录脚本"));
     jobScriptBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     auto jobScriptLayout = new QVBoxLayout(jobScriptBox);
@@ -797,33 +778,21 @@ void MainWindow::buildUi()
     columns->setContentsMargins(0, 0, 0, 0);
     columns->setSpacing(10);
     columns->addWidget(leftCol, 3);
-    auto scriptToggle = new QToolButton;
-    scriptToggle->setText(QStringLiteral("查看烧录脚本"));
+    auto scriptToggle = new QPushButton(QStringLiteral("查看烧录脚本"));
     scriptToggle->setCheckable(true);
-    scriptToggle->setArrowType(Qt::RightArrow);
-    scriptToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     jobScriptBox->setVisible(false);
-    connect(scriptToggle, &QToolButton::toggled, this, [jobScriptBox, scriptToggle](bool shown) {
+    connect(scriptToggle, &QPushButton::toggled, this, [jobScriptBox](bool shown) {
         jobScriptBox->setVisible(shown);
-        scriptToggle->setArrowType(shown ? Qt::DownArrow : Qt::RightArrow);
     });
     taskLayout->insertWidget(0, scriptToggle);
     auto modeHeading = new QLabel;
-    auto flowHint = new QLabel(QStringLiteral("连接板卡 → 选择文件 → 确认目标 → 开始"));
-    flowHint->setWordWrap(true);
-    flowHint->setObjectName(QStringLiteral("taskFlowHint"));
-    flowHint->setStyleSheet(QStringLiteral("color:#175cd3;"));
-    taskLayout->insertWidget(0, flowHint);
-    modeHeading->setStyleSheet(QStringLiteral("font-size:17px;font-weight:600;color:#101828;"));
-    taskLayout->insertWidget(0, modeHeading);
-    auto applyModeLayout = [this, configBox, configForm, linuxWrap, scriptWrap, scriptToggle, modeHeading] {
+    modeHeading->setStyleSheet(QStringLiteral("font-size:15px;font-weight:600;color:#101828;"));
+    auto applyModeLayout = [this, configBox, configForm, linuxWrap, scriptToggle, modeHeading] {
         const bool partition = currentOp() == QStringLiteral("fat");
         configBox->setTitle(partition ? QStringLiteral("板卡与目标介质") : QStringLiteral("整机烧录配置"));
         modeHeading->setText(partition ? QStringLiteral("分区文件更新") : QStringLiteral("整机烧录"));
         configForm->setRowVisible(linuxWrap, !partition);
-        configForm->setRowVisible(scriptWrap, !partition);
         configForm->setRowVisible(m_autoVerify, !partition);
-        configForm->setRowVisible(m_versionHint, !partition);
         scriptToggle->setVisible(!partition);
         if (partition) scriptToggle->setChecked(false);
     };
@@ -838,6 +807,7 @@ void MainWindow::buildUi()
     auto pageLayout = new QVBoxLayout(flashPage);
     pageLayout->setContentsMargins(0, 0, 0, 0);
     pageLayout->setSpacing(8);
+    pageLayout->insertWidget(0, modeHeading);
     pageLayout->addWidget(pageCols, 1);
     m_flashScroll = new QScrollArea;
     m_flashScroll->setWidgetResizable(true);
@@ -1305,16 +1275,12 @@ void MainWindow::buildUi()
 
     const auto addDiagnostic = [this, diagnosticsRow, pageLayout](const QString& title,
                                                                     QWidget* panel) {
-        auto toggle = new QToolButton;
-        toggle->setText(title);
-        toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        toggle->setArrowType(Qt::RightArrow);
+        auto toggle = new QPushButton(title);
         toggle->setCheckable(true);
         diagnosticsRow->addWidget(toggle);
         pageLayout->addWidget(panel);
         panel->hide();
-        connect(toggle, &QToolButton::toggled, panel, [this, toggle, panel](bool expanded) {
-            toggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+        connect(toggle, &QPushButton::toggled, panel, [this, panel](bool expanded) {
             panel->setVisible(expanded);
             if (expanded)
                 scrollToFlashDiagnostic(panel);
@@ -1322,7 +1288,7 @@ void MainWindow::buildUi()
         return FlashDiagnostic{toggle, panel};
     };
     m_serialDiagnostic = addDiagnostic(QStringLiteral("串口调试"), serialPanel);
-    connect(m_serialDiagnostic.toggle, &QToolButton::toggled, this, [this](bool on) {
+    connect(m_serialDiagnostic.toggle, &QPushButton::toggled, this, [this](bool on) {
         if (on)
             autoOpenLoginPort();
     });
@@ -1358,7 +1324,7 @@ void MainWindow::buildUi()
         m_opBox->setCurrentIndex(m_opBox->findData(QStringLiteral("all")));
         m_tabs->setCurrentWidget(m_flashTab);
     });
-    addChoice(0, 1, QStringLiteral("更新启动文件"), QStringLiteral("更新内核、设备树或 FAT 分区里的其他文件。"), [this] {
+    addChoice(0, 1, QStringLiteral("更新启动分区文件"), QStringLiteral("更新内核、设备树或 FAT 分区里的其他文件。"), [this] {
         m_opBox->setCurrentIndex(m_opBox->findData(QStringLiteral("fat")));
         m_tabs->setCurrentWidget(m_flashTab);
     });
@@ -1366,8 +1332,15 @@ void MainWindow::buildUi()
         for (int i = 0; i < m_tabs->count(); ++i)
             if (m_tabs->tabText(i) == QStringLiteral("内网版本库")) { m_tabs->setCurrentIndex(i); break; }
     });
-    addChoice(1, 1, QStringLiteral("工程师工具"), QStringLiteral("定制脚本、查看说明和调试。"), [this] {
+    addChoice(1, 1, QStringLiteral("工程师工具"), QStringLiteral("定制脚本与调试。"), [this] {
         m_tabs->setCurrentWidget(m_presetTab);
+    });
+    addChoice(2, 0, QStringLiteral("功能说明"), QStringLiteral("查看使用说明与常见问题。"), [this] {
+        m_tabs->setCurrentWidget(m_guideTab);
+    });
+    addChoice(2, 1, QStringLiteral("API 下载"), QStringLiteral("通过接口获取已发布版本。"), [this] {
+        for (int i = 0; i < m_tabs->count(); ++i)
+            if (m_tabs->tabText(i) == QStringLiteral("API 下载")) { m_tabs->setCurrentIndex(i); break; }
     });
     homeLayout->addLayout(choices);
     homeLayout->addStretch();
@@ -1440,15 +1413,12 @@ void MainWindow::showGuide(int index)
          "默认\n"
          "芯片配置文件 [script] 按「目标介质」给：SD = sd_all，eMMC = emmc_all，\n"
          "NVMe = nvme_all，NAND = nand，QSPI NOR = qspi，SPI NAND = spi_nand。\n\n"
-         "覆盖\n"
-         "「脚本」下拉可改成该芯片的其它内置脚本，或「上传自定义脚本…」选一个 .lst；\n"
-         "自定义 .lst 优先级最高。\n\n"
          "自己写脚本\n"
          "第一行 uuu_version，随后 # @名字 | 说明 声明参数，其余每行「协议: 命令 参数」。\n"
          "先看现成的：点「查看脚本…」看内置脚本，数据目录 scripts/ 下有例子。\n"
          "菜单「脚本写法说明」有完整写法与常见错误。\n\n"
          "操作\n"
-         "常规流程不用改；特殊流程（如 NAND 整包 UBI）才在「脚本」行改。",
+         "常规流程不用改；特殊流程（如 NAND 整包 UBI）改用「定制脚本」页。",
          0, "打开烧录"},
         {"定制脚本",
          "用途\n"
@@ -1739,8 +1709,6 @@ void MainWindow::startFlash()
     request.boardName = activeBoard().name;
     request.media = m_mediaBox ? m_mediaBox->currentData().toString()
                               : QStringLiteral("sd");
-    request.scriptName = m_customScriptPath.isEmpty() ? m_scriptChoice : QString();
-    request.scriptPath = m_customScriptPath;
     request.target = mediaDisplayName(request.media);
     m_log->clear();
     m_utilityResult->clear();
@@ -2690,70 +2658,89 @@ void MainWindow::onSerialBoardChanged(int index)
         autoOpenLoginPort();
 }
 
-// 「脚本」下拉：选中内置脚本名，或「自定义脚本文件…」选一个 .lst。
-void MainWindow::onScriptChanged(int index)
-{
-    if (!m_scriptBox || index < 0)
-        return;
-    const QString data = m_scriptBox->currentData().toString();
-    if (data != QLatin1String("__custom__")) {
-        m_customScriptPath.clear();
-        m_scriptChoice = data;
-        m_scriptHint->clear();
-        m_scriptHint->setToolTip(QString());
-        updateUi();
-        return;
-    }
-    chooseCustomScript();
-}
-
-// 「上传自定义脚本…」按钮：直接选一个 .lst；下拉里没有这一项时也能用。
-void MainWindow::chooseCustomScript()
-{
-    if (!m_scriptBox)
-        return;
-    const int customIndex = m_scriptBox->findData(QStringLiteral("__custom__"));
-    if (customIndex >= 0 && m_scriptBox->currentIndex() != customIndex) {
-        // 切到「自定义脚本文件…」会触发 onScriptChanged，弹出文件选择。
-        m_scriptBox->setCurrentIndex(customIndex);
-        return;
-    }
-    const QString startDir = m_customScriptPath.isEmpty()
-        ? m_tasks.config().lastDir()
-        : QFileInfo(m_customScriptPath).absolutePath();
-    const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择自定义 uuu 脚本（.lst）"), startDir,
-        QStringLiteral("uuu 脚本 (*.lst *.auto);;所有文件 (*)"));
-    if (path.isEmpty()) {
-        // 取消：回到介质默认脚本。
-        m_customScriptPath.clear();
-        m_scriptChoice.clear();
-        updateBoards();
-        return;
-    }
-    m_customScriptPath = path;
-    m_scriptHint->setText(QStringLiteral("自定义：%1").arg(QFileInfo(path).fileName()));
-    m_scriptHint->setToolTip(path);
-    updateUi();
-}
-
-// 「查看脚本…」：自定义 .lst 用默认程序打开；内置脚本用 uuu -bshow 打到日志。
+// 「查看脚本…」：直接弹出目标介质决定的脚本内容。
 void MainWindow::showScriptContents()
 {
-    if (!m_customScriptPath.isEmpty()) {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(m_customScriptPath));
-        m_log->appendPlainText(QStringLiteral("已打开自定义脚本：%1")
-                                   .arg(QDir::toNativeSeparators(m_customScriptPath)));
+    const QString media = currentMedia();
+    const QString name = scriptNameForMedia(media);
+    if (name.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("查看脚本"),
+                                 QStringLiteral("请先选择目标介质。"));
         return;
     }
-    const QString name = m_scriptBox && m_scriptBox->currentData().isValid()
-        ? m_scriptBox->currentData().toString() : QString();
-    openFlashDiagnostic(m_outputDiagnostic);
-    if (name.isEmpty() || name == QLatin1String("__custom__")) {
-        m_log->appendPlainText(QStringLiteral("没有可查看的脚本：先在「脚本」里选一个。"));
-        return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("脚本 %1").arg(name));
+    dialog.resize(760, 560);
+    auto layout = new QVBoxLayout(&dialog);
+    auto view = new QPlainTextEdit(&dialog);
+    view->setReadOnly(true);
+    view->setLineWrapMode(QPlainTextEdit::NoWrap);
+    view->setPlainText(jobScriptText(name, media));
+    layout->addWidget(view, 1);
+    auto row = new QHBoxLayout;
+    row->addStretch(1);
+    auto close = new QPushButton(QStringLiteral("关闭"), &dialog);
+    row->addWidget(close);
+    layout->addLayout(row);
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
+}
+
+// 「烧录日志」：列出本机保存的历次烧录记录。
+void MainWindow::showFlashLog()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("烧录日志"));
+    dialog.resize(720, 520);
+    auto layout = new QVBoxLayout(&dialog);
+    auto view = new QPlainTextEdit(&dialog);
+    view->setReadOnly(true);
+    view->setLineWrapMode(QPlainTextEdit::NoWrap);
+
+    const QVector<TaskRecord> history = m_tasks.history();
+    if (history.isEmpty()) {
+        view->setPlainText(QStringLiteral("暂无烧录记录。"));
+    } else {
+        QStringList lines;
+        int index = 0;
+        for (const TaskRecord& record : history) {
+            ++index;
+            const QDateTime when = record.endedAt.isValid() ? record.endedAt : record.startedAt;
+            QStringList parts;
+            parts << QStringLiteral("#%1").arg(index);
+            if (when.isValid())
+                parts << when.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+            if (!record.boardName.isEmpty())
+                parts << record.boardName;
+            parts << mediaDisplayName(record.target);
+            QString state;
+            switch (record.state) {
+            case TaskState::Succeeded: state = QStringLiteral("成功"); break;
+            case TaskState::Failed: state = QStringLiteral("失败"); break;
+            case TaskState::Cancelled: state = QStringLiteral("已取消"); break;
+            case TaskState::Running: state = QStringLiteral("进行中"); break;
+            default: state = QStringLiteral("未完成"); break;
+            }
+            parts << state;
+            lines << parts.join(QStringLiteral(" · "));
+            if (!record.bootloaderPath.isEmpty())
+                lines << QStringLiteral("    启动文件：%1").arg(record.bootloaderPath);
+            if (!record.linuxImagePath.isEmpty())
+                lines << QStringLiteral("    系统镜像：%1").arg(record.linuxImagePath);
+            if (!record.message.isEmpty())
+                lines << QStringLiteral("    说明：%1").arg(record.message);
+            lines << QString();
+        }
+        view->setPlainText(lines.join(QLatin1Char('\n')));
     }
-    m_tasks.showScript(name);
+    layout->addWidget(view, 1);
+    auto row = new QHBoxLayout;
+    row->addStretch(1);
+    auto close = new QPushButton(QStringLiteral("关闭"), &dialog);
+    row->addWidget(close);
+    layout->addLayout(row);
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
 }
 
 // 「脚本写法说明」：优先打开随程序打包的说明；开发时回退到仓库里的 docs/。
@@ -2866,7 +2853,7 @@ void MainWindow::onFatChooseFile()
     const QString lowerName = QFileInfo(path).fileName().toLower();
     if (lowerName.endsWith(QStringLiteral(".wic")) || lowerName.contains(QStringLiteral(".wic."))) {
         QMessageBox::warning(this, QStringLiteral("请选择单个文件"),
-            QStringLiteral("这是整盘镜像。更新启动文件时请选择单独的 Image、DTB 或测试文件；整盘镜像请用于整机烧录。"));
+            QStringLiteral("这是整盘镜像。更新启动分区文件时请选择单独的 Image、DTB 或测试文件；整盘镜像请用于整机烧录。"));
         return;
     }
     if (m_fatDtbBtn->isChecked() && !lowerName.endsWith(QStringLiteral(".dtb"))) {
@@ -3688,39 +3675,22 @@ void MainWindow::openGettingStarted()
     m_log->appendPlainText(QStringLiteral("已打开 NXP 官网下载页。下载完成后回到这里点「使用本地文件…」，文件一般在『下载』文件夹。"));
 }
 
-// 填充「脚本」下拉：内置脚本 + 「自定义脚本文件…」，保留当前选择。
-void MainWindow::updateScriptBox()
+// 「脚本」行：显示目标介质决定的脚本名，只读。
+void MainWindow::updateScriptLabel()
 {
-    if (!m_scriptBox)
+    if (!m_scriptLabel)
         return;
+    const QString name = scriptNameForMedia(currentMedia());
+    m_scriptLabel->setText(name.isEmpty() ? QStringLiteral("—") : name);
+}
+
+// 目标介质 + 当前烧录方式决定的脚本名。
+QString MainWindow::scriptNameForMedia(const QString& media)
+{
+    if (currentOp() == QStringLiteral("fat"))
+        return QStringLiteral("fat_write");
     const ChipConfig chip = activeChipConfig();
-    const QString key = chip.name + QLatin1Char('|') + currentMedia()
-        + QLatin1Char('|') + m_scriptChoice + QLatin1Char('|') + m_customScriptPath;
-    if (key == m_scriptKey && m_scriptBox->count() > 0)
-        return;
-    m_scriptKey = key;
-
-    const QSignalBlocker blocker(m_scriptBox);
-    m_scriptBox->clear();
-    for (const QString& name : chip.scriptNames())
-        m_scriptBox->addItem(name, name);
-    m_scriptBox->addItem(QStringLiteral("自定义脚本文件…"), QStringLiteral("__custom__"));
-
-    QString want = m_customScriptPath.isEmpty() ? m_scriptChoice : QStringLiteral("__custom__");
-    if (want.isEmpty())
-        want = chip.scripts.value(currentMedia(), chip.script);
-    int index = m_scriptBox->findData(want);
-    if (index < 0)
-        index = 0;
-    m_scriptBox->setCurrentIndex(index);
-
-    if (!m_customScriptPath.isEmpty()) {
-        m_scriptHint->setText(QStringLiteral("自定义：%1").arg(QFileInfo(m_customScriptPath).fileName()));
-        m_scriptHint->setToolTip(m_customScriptPath);
-    } else {
-        m_scriptHint->clear();
-        m_scriptHint->setToolTip(QString());
-    }
+    return chip.scripts.value(media, chip.script);
 }
 
 // 阶段条标题随目标介质走：换介质要立刻反映到「写入 X」。
@@ -3733,21 +3703,9 @@ void MainWindow::updateStageTitles()
         m_steps[i]->setText(m_stageTitles.at(i));
 }
 
-// 右列「烧录脚本」显示实际会跑的东西：自定义 .lst 显示内容，内置脚本显示 uuu 命令。
+// 右列「烧录脚本」显示实际会跑的 uuu 命令；没收录时回退到脚本名。
 QString MainWindow::jobScriptText(const QString& scriptName, const QString& media) const
 {
-    if (!m_customScriptPath.isEmpty()) {
-        QFile file(m_customScriptPath);
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-            return QStringLiteral("无法读取脚本：%1")
-                .arg(QDir::toNativeSeparators(m_customScriptPath));
-        QString text = QString::fromUtf8(file.readAll());
-        constexpr int kMaxChars = 8000;
-        if (text.size() > kMaxChars)
-            text = text.left(kMaxChars) + QStringLiteral("\n…（已截断）");
-        return text;
-    }
-
     // 内置脚本显示 uuu -bshow 的真实正文；没收录时回退到脚本名。
     Q_UNUSED(media);
     const QString name = scriptName.isEmpty() ? QStringLiteral("sd_all") : scriptName;
@@ -3758,7 +3716,7 @@ QString MainWindow::jobScriptText(const QString& scriptName, const QString& medi
 void MainWindow::updateBoards()
 {
     const ChipConfig chip = activeChipConfig();
-    updateScriptBox();
+    updateScriptLabel();
     // 缓存键含板型：换板型时介质列表要跟着变（不同板型支持的介质不同）。
     const QString boardCacheKey = chip.name + QLatin1Char('|')
         + (m_boardBox ? m_boardBox->currentData().toString() : QString());
@@ -4365,21 +4323,17 @@ void MainWindow::updateUi()
     m_boardBox->setEnabled(!flashing && !extracting);
     if (m_mediaBox)
         m_mediaBox->setEnabled(!flashing && !extracting);
-    if (m_scriptBox)
-        m_scriptBox->setEnabled(!flashing && !extracting);
     if (m_scriptShowBtn)
         m_scriptShowBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning);
-    if (m_scriptUploadBtn)
-        m_scriptUploadBtn->setEnabled(!flashing && !extracting);
     if (m_importBtn)
         m_importBtn->setEnabled(!flashing && !extracting);
     if (m_exportBtn)
         m_exportBtn->setEnabled(!flashing && !extracting);
     const auto markMissing = [](QLabel* label, const QString& path) {
-        if (!path.isEmpty() && !QFileInfo::exists(path))
-            label->setText(QStringLiteral("文件不存在"));
-        else
-            label->clear();
+        const bool missing = !path.isEmpty() && !QFileInfo::exists(path);
+        label->setText(missing ? QStringLiteral("文件不存在") : QString());
+        // 空的时候隐藏，避免占行高导致行间距不一致。
+        label->setVisible(missing);
     };
     const auto showFile = [](QLabel* name, const QString& path) {
         if (path.isEmpty()) {
@@ -4399,23 +4353,13 @@ void MainWindow::updateUi()
     const QString linuxVersion = BspPackage::inferVersion(m_linuxEdit->text());
     m_versionMismatch = !bootVersion.isEmpty() && !linuxVersion.isEmpty()
         && bootVersion != linuxVersion;
+    // 只在版本不一致时提醒；正常情况不占排面。
+    m_versionHint->setVisible(m_versionMismatch);
     if (m_versionMismatch) {
         m_versionHint->setStyleSheet(QStringLiteral("color:#b42318;font-weight:400;"));
         m_versionHint->setText(
             QStringLiteral("版本不一致：启动文件 %1，系统镜像 %2。请重新选择镜像包。")
                 .arg(bootVersion, linuxVersion));
-    } else if (!bootVersion.isEmpty()) {
-        m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-        m_versionHint->setText(QStringLiteral("启动文件版本：%1").arg(bootVersion));
-    } else if (!linuxVersion.isEmpty()) {
-        m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-        m_versionHint->setText(QStringLiteral("系统镜像版本：%1").arg(linuxVersion));
-    } else if (QFileInfo::exists(m_bootEdit->text())) {
-        m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-        m_versionHint->setText(QStringLiteral("文件已就绪。"));
-    } else {
-        m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-        m_versionHint->setText(QStringLiteral("未选择镜像。"));
     }
 
     QVector<DeviceInfo> ready;
@@ -4612,23 +4556,10 @@ void MainWindow::updateUi()
         hint = hint.isEmpty() ? configError : hint + QLatin1Char('\n') + configError;
     }
 
-    // 读回校验 / 写 FAT 都要求板子停在 Fastboot：没有 Fastboot 设备时灰显并提示，
-    // 否则 uuu 会停在「Wait for Known USB Device」或等待回复，表现为卡死。
-    if (!fbDevice && !flashing && !extracting && !utilityRunning
-        && (mediaSupportsFat(media) || mediaSupportsCrcVerify(media))) {
-        QString fbHint = QStringLiteral("读取分区 / 读回校验都需要板子停在 Fastboot");
-        if (!protocol.isEmpty() && protocol != QStringLiteral("—"))
-            fbHint += QStringLiteral("（当前协议：%1）").arg(protocol);
-        fbHint += QStringLiteral("：先在串口确认出现 Fastboot: Normal，再点对应按钮。");
-        hint = hint.isEmpty() ? fbHint : hint + QLatin1Char('\n') + fbHint;
-    }
-
     if (auto state = findChild<QLabel*>(QStringLiteral("connectionState"))) {
-        state->setText(devices.isEmpty() ? QStringLiteral("未连接")
-            : fbDevice ? QStringLiteral("已连接 · 可更新文件") : QStringLiteral("已连接"));
+        state->setText(devices.isEmpty() ? QStringLiteral("未连接") : chip);
         state->setStyleSheet(QStringLiteral("font-weight:600;color:%1;").arg(dot));
     }
-    m_chip->setText(chip);
     m_protocol->setText(protocol);
     m_usb->setText(usb);
     // 提示区颜色跟随状态：正常信息灰、注意橙、错误才红，
@@ -4644,15 +4575,7 @@ void MainWindow::updateUi()
     const bool filesOk = QFileInfo::exists(m_bootEdit->text()) && imageOk;
     const QString where = mediaDisplayName(media);
     m_bootCheck->setText(QStringLiteral("已断电，从%1启动，串口能进入系统").arg(where));
-    const ChipConfig chipCfg = activeChipConfig();
-    const QString opName = currentOp();
-    const QString scriptName = opName == QStringLiteral("fat")
-        ? QStringLiteral("fat_write")
-        : (!m_customScriptPath.isEmpty()
-               ? QFileInfo(m_customScriptPath).fileName()
-               : (!m_scriptChoice.isEmpty()
-                      ? m_scriptChoice
-                      : chipCfg.scripts.value(media, chipCfg.script)));
+    const QString scriptName = scriptNameForMedia(media);
     const QString op = currentOp();
     QString kind = QStringLiteral("整机烧录");
     QString detail = QStringLiteral("写入启动文件与系统镜像到%1，覆盖目标介质。").arg(where);
@@ -4661,10 +4584,6 @@ void MainWindow::updateUi()
         kind = QStringLiteral("分区烧录");
         detail = QStringLiteral("写入文件到%1的 FAT 分区根目录。").arg(where);
         button = QStringLiteral("确认写入");
-    } else if (!m_customScriptPath.isEmpty()) {
-        kind = QStringLiteral("自定义脚本");
-        detail = QStringLiteral("执行 %1。").arg(scriptName);
-        button = QStringLiteral("按脚本烧录");
     } else if (!mediaNeedsImage(media)) {
         kind = QStringLiteral("启动文件");
         detail = QStringLiteral("仅写入启动文件到%1。").arg(where);
@@ -4672,10 +4591,8 @@ void MainWindow::updateUi()
     }
     m_jobKind->setText(kind);
     m_jobDetail->setText(detail);
-    m_jobScript->setText(m_customScriptPath.isEmpty()
-        ? QStringLiteral("脚本 %1，由目标介质确定。")
-              .arg(scriptName.isEmpty() ? QStringLiteral("—") : scriptName)
-        : QStringLiteral("自定义脚本 %1").arg(scriptName));
+    m_jobScript->setText(QStringLiteral("脚本 %1，由目标介质确定。")
+                             .arg(scriptName.isEmpty() ? QStringLiteral("—") : scriptName));
     if (m_jobScriptView)
         m_jobScriptView->setPlainText(jobScriptText(scriptName, media));
     m_startBtn->setText(button);
@@ -4683,7 +4600,6 @@ void MainWindow::updateUi()
     // 底部的分区说明和开始按钮与它重复，分区烧录时隐藏，整卡烧录仍用这个大按钮。
     const bool fatMode = op == QStringLiteral("fat");
     m_jobKind->setVisible(false);
-    m_jobDetail->setVisible(!fatMode);
     m_jobScript->setVisible(false);
     m_startBtn->setVisible(!fatMode);
     m_fatConfirmBtn->setVisible(fatMode);
@@ -4751,17 +4667,6 @@ void MainWindow::updateUi()
         else
             step = QStringLiteral("第 5 步：核对目标分区，点击「确认写入」。");
     }
-    if (auto flow = findChild<QLabel*>(QStringLiteral("taskFlowHint"))) {
-        QString stage;
-        if (flashing || utilityRunning) stage = QStringLiteral("正在执行");
-        else if (devices.isEmpty()) stage = QStringLiteral("连接板卡");
-        else if (currentOp() == QStringLiteral("fat") && !fbDevice) stage = QStringLiteral("准备板卡");
-        else if (currentOp() == QStringLiteral("fat") && !m_tasks.hasFatTable(media)) stage = QStringLiteral("读取分区");
-        else if (currentOp() == QStringLiteral("fat") && m_fatLocalPath.isEmpty()) stage = QStringLiteral("选择文件");
-        else if (currentOp() != QStringLiteral("fat") && !filesOk) stage = QStringLiteral("选择文件");
-        else stage = QStringLiteral("确认目标");
-        flow->setText(QStringLiteral("连接板卡 → 准备文件 → 确认目标 → 开始  |  当前：%1").arg(stage));
-    }
     m_banner->setText(step);
     const bool isError = bannerFg == QLatin1String("#b42318");
     const QString statusBackground = isError ? bannerBg : QStringLiteral("#f8fafc");
@@ -4774,8 +4679,12 @@ void MainWindow::updateUi()
     // 首页只是功能入口：先不显示顶部标签和步骤横幅，点「开始」进入功能页后再显示。
     if (m_homeTab) {
         const bool home = m_tabs->currentWidget() == m_homeTab;
-        m_tabs->tabBar()->setVisible(!home);
-        m_banner->setVisible(!home || flashing || detecting || extracting || utilityRunning);
+        const bool onFlashTab = m_tabs->currentWidget() == m_flashTab;
+        m_tabs->tabBar()->setVisible(false);
+        // 步骤横幅只属于烧录页；活动任务与 UUU 下载进度除外。
+        m_banner->setVisible(onFlashTab || flashing || detecting || extracting || utilityRunning
+                             || m_downloadReply != nullptr);
+        if (m_backHomeBtn) m_backHomeBtn->setVisible(!home);
     }
     m_dot->setStyleSheet(QStringLiteral("background:%1;border-radius:5px;").arg(dot));
 
