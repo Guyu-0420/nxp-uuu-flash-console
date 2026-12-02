@@ -452,7 +452,7 @@ void MainWindow::buildUi()
     flashLayout->setContentsMargins(0, 8, 0, 0);
     flashLayout->setSpacing(0);
 
-    auto configBox = new QGroupBox(QStringLiteral("烧录配置"));
+    auto configBox = new QGroupBox(QStringLiteral("整机烧录配置"));
     configBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     auto configForm = new QFormLayout(configBox);
     configForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -693,7 +693,7 @@ void MainWindow::buildUi()
     m_opBox->addItem(QStringLiteral("整机烧录"), QStringLiteral("all"));
     m_opBox->addItem(QStringLiteral("分区烧录"), QStringLiteral("fat"));
     m_opBox->setToolTip(QStringLiteral(
-        "整卡烧录：写启动文件与系统镜像；分区烧录：只写文件到 FAT 分区。"));
+        "整机烧录写入系统镜像。分区文件更新只写入选定的启动分区文件。"));
     opRow->addWidget(m_opBox, 1);
     taskLayout->addLayout(opRow);
     // 分区烧录的分区/文件选择就放在烧录方式下面，选中才显示。
@@ -808,6 +808,23 @@ void MainWindow::buildUi()
         scriptToggle->setArrowType(shown ? Qt::DownArrow : Qt::RightArrow);
     });
     taskLayout->insertWidget(0, scriptToggle);
+    auto modeHeading = new QLabel;
+    modeHeading->setStyleSheet(QStringLiteral("font-size:17px;font-weight:600;color:#101828;"));
+    taskLayout->insertWidget(0, modeHeading);
+    auto applyModeLayout = [this, configBox, configForm, linuxWrap, scriptWrap, scriptToggle, modeHeading] {
+        const bool partition = currentOp() == QStringLiteral("fat");
+        configBox->setTitle(partition ? QStringLiteral("板卡与目标介质") : QStringLiteral("整机烧录配置"));
+        modeHeading->setText(partition ? QStringLiteral("分区文件更新") : QStringLiteral("整机烧录"));
+        configForm->setRowVisible(linuxWrap, !partition);
+        configForm->setRowVisible(scriptWrap, !partition);
+        configForm->setRowVisible(m_autoVerify, !partition);
+        configForm->setRowVisible(m_versionHint, !partition);
+        scriptToggle->setVisible(!partition);
+        if (partition) scriptToggle->setChecked(false);
+    };
+    connect(m_opBox, &QComboBox::currentIndexChanged, this, applyModeLayout);
+    applyModeLayout();
+
     columns->addWidget(jobScriptBox, 2);
 
     // 整个页面放进滚动区：窗口变小时内部滚动，各模块保持自然尺寸，不互相挤压。
