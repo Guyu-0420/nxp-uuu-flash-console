@@ -3978,6 +3978,8 @@ void MainWindow::onUtility(const QString& title, bool ok, const QString& message
             m_utilityResult->setText(
                 QStringLiteral("命令已执行：uuu 输出 %1。")
                     .arg(message.isEmpty() ? QStringLiteral("Okay") : message));
+        } else if (title == QStringLiteral("写入 FAT 分区文件")) {
+            m_utilityResult->setText(QStringLiteral("FAT 分区写入成功。"));
         } else {
             m_utilityResult->setText(
                 QStringLiteral("重启设备成功：uuu 输出 %1，板子会重新启动。")
@@ -4316,7 +4318,10 @@ void MainWindow::updateUi()
     } else if (ready.size() > 1) {
         chip = QStringLiteral("%1 台已连接").arg(ready.size());
     } else if (!devices.isEmpty()) {
-        chip = QStringLiteral("已连接，不可烧录");
+        // 板子在 Fastboot：不能整卡烧录，但可读取分区 / 分区烧录，别写成「不可烧录」。
+        chip = devices.first().protocol.compare(QStringLiteral("FB"), Qt::CaseInsensitive) == 0
+            ? QStringLiteral("已连接（Fastboot）")
+            : QStringLiteral("已连接，不可烧录");
     }
 
     if (utilityRunning) {
@@ -4502,7 +4507,7 @@ void MainWindow::updateUi()
     if (op == QStringLiteral("fat")) {
         kind = QStringLiteral("分区烧录");
         detail = QStringLiteral("写入文件到%1的 FAT 分区根目录。").arg(where);
-        button = QStringLiteral("开始分区烧录");
+        button = QStringLiteral("确认写入");
     } else if (!m_customScriptPath.isEmpty()) {
         kind = QStringLiteral("自定义脚本");
         detail = QStringLiteral("执行 %1。").arg(scriptName);
@@ -4521,6 +4526,13 @@ void MainWindow::updateUi()
     if (m_jobScriptView)
         m_jobScriptView->setPlainText(jobScriptText(scriptName, media));
     m_startBtn->setText(button);
+    // 分区烧录的动作在「更新启动分区文件」面板里（读取板卡分区 / 确认写入）；
+    // 底部的分区说明和开始按钮与它重复，分区烧录时隐藏，整卡烧录仍用这个大按钮。
+    const bool fatMode = op == QStringLiteral("fat");
+    m_jobKind->setVisible(!fatMode);
+    m_jobDetail->setVisible(!fatMode);
+    m_jobScript->setVisible(!fatMode);
+    m_startBtn->setVisible(!fatMode);
     if (utilityRunning)
         m_progress->setValue(m_utilityPercent >= 0 ? m_utilityPercent : 0);
     QString step = banner;
