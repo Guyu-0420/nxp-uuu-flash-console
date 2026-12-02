@@ -558,12 +558,18 @@ void MainWindow::buildUi()
     configForm->addRow(QStringLiteral("烧录后"), m_autoVerify);
     configForm->addRow(QString(), m_versionHint);
 
-    auto fatBox = new QGroupBox(QStringLiteral("FAT 写入（可选）"));
+    auto fatBox = new QGroupBox(QStringLiteral("更新启动分区文件"));
     fatBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto fatLayout = new QVBoxLayout(fatBox);
     fatLayout->setSpacing(8);
 
-    m_fatStatus = new QLabel(QStringLiteral("设备停在 Fastboot 时可用。"));
+    auto fatHelp = new QLabel(QStringLiteral(
+        "更新 SD / eMMC 启动分区里的 Image、设备树等文件。"
+        "板子进入 Fastboot 后，选择分区和文件，再确认写入。"));
+    fatHelp->setWordWrap(true);
+    fatLayout->addWidget(fatHelp);
+
+    m_fatStatus = new QLabel(QStringLiteral("请连接板卡并检测设备。"));
     m_fatStatus->setWordWrap(true);
     m_fatStatus->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     fatLayout->addWidget(m_fatStatus);
@@ -572,13 +578,14 @@ void MainWindow::buildUi()
     fatLayout->addWidget(m_fatMedia);
 
     m_fatPartBox = new QComboBox;
-    m_fatPartBox->setVisible(false);
+    m_fatPartBox->setPlaceholderText(QStringLiteral("等待读取板端分区"));
+    m_fatPartBox->setEnabled(false);
     m_fatReadBtn = new QPushButton(QStringLiteral("读取分区"));
     m_fatReadBtn->setToolTip(QStringLiteral(
-        "设备停在 Fastboot 时读取分区表（mmc part）。单个 FAT 分区可直接拖入；多个分区时先选择。"));
+        "从当前 Fastboot 设备读取分区表。选择分区与文件后，还需要确认写入。"));
     m_fatWriteBtn = new QPushButton(QStringLiteral("选择文件写入…"));
     m_fatWriteBtn->setToolTip(QStringLiteral(
-        "选择电脑上的文件，写入所选 FAT 分区的根目录（uuu -b fat_write）。\\n"
+        "选择电脑上的文件，确认后写入所选 FAT 分区的根目录。\n"
         "只支持根目录，不支持子目录。"));
     auto fatRow = new QHBoxLayout;
     fatRow->setSpacing(8);
@@ -589,7 +596,7 @@ void MainWindow::buildUi()
     fatLayout->addLayout(fatRow);
 
     m_fatDrop = new DropZone;
-    m_fatDrop->setText(QStringLiteral("拖入文件，写入 FAT 分区根目录"));
+    m_fatDrop->setText(QStringLiteral("也可以把文件拖到这里，确认后写入"));
     m_fatDrop->setMinimumHeight(40);
     m_fatDrop->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     fatLayout->addWidget(m_fatDrop, 1);
@@ -2573,7 +2580,7 @@ void MainWindow::onPartitionsChanged()
     }
 
     const bool live = m_tasks.hasBoardTable(currentMedia());
-    m_fatPartBox->setVisible(!shown.isEmpty());
+    m_fatPartBox->setEnabled(live && !fat.isEmpty());
     if (fat.size() != 1 || !live)
         m_fatPartBox->setCurrentIndex(-1);
     if (live && !fat.isEmpty())
@@ -4275,6 +4282,15 @@ void MainWindow::updateUi()
     }
     if (m_fatReadBtn) {
         const bool fatOk = mediaSupportsFat(media);
+        if (!fatOk)
+            m_fatStatus->setText(QStringLiteral("请选择 SD 或 eMMC 作为目标介质。"));
+        else if (devices.isEmpty() && !detecting)
+            m_fatStatus->setText(QStringLiteral("请连接板卡，拨到串行下载模式并检测设备。"));
+        else if (devices.size() > 1)
+            m_fatStatus->setText(QStringLiteral("检测到多台设备，请只连接要更新的板卡。"));
+        else if (devices.size() == 1 && !fbDevice && !flashing && !detecting)
+            m_fatStatus->setText(QStringLiteral(
+                "已检测到板卡。请先加载适配的 U-Boot，让板卡进入 Fastboot，然后读取分区。"));
         m_fatReadBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
                                   && fbDevice);
         m_fatWriteBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
