@@ -670,7 +670,7 @@ void MainWindow::buildUi()
 
     // 步骤 1：进入 Bootloader（前提：拨码置于串行下载、已选启动文件）。
     auto enterBootRow = new QHBoxLayout;
-    m_enterBootloaderBtn = new QPushButton(QStringLiteral("进入 Bootloader"));
+    m_enterBootloaderBtn = new QPushButton(QStringLiteral("准备板卡（加载 Bootloader）"));
     m_enterBootloaderBtn->setToolTip(QStringLiteral(
         "拨码置于串行下载、上电后点这里：uuu -b spl 只把 Bootloader 送进内存并进 Fastboot，不写存储。"));
     m_enterBootloaderStatus = new QLabel(QStringLiteral("板子没进 Fastboot 时先点这里。"));
@@ -1274,6 +1274,50 @@ void MainWindow::buildUi()
     });
     m_outputDiagnostic = addDiagnostic(QStringLiteral("命令行输出"), logPanel);
     diagnosticsRow->addStretch(1);
+
+    auto home = new QWidget;
+    auto homeLayout = new QVBoxLayout(home);
+    homeLayout->setContentsMargins(28, 24, 28, 24);
+    homeLayout->setSpacing(14);
+    auto homeTitle = new QLabel(QStringLiteral("今天要做什么？"));
+    homeTitle->setStyleSheet(QStringLiteral("font-size:22px;font-weight:600;color:#101828;"));
+    homeLayout->addWidget(homeTitle);
+    auto homeHint = new QLabel(QStringLiteral("选择任务后，按照页面提示连接板卡并操作。"));
+    homeHint->setWordWrap(true);
+    homeLayout->addWidget(homeHint);
+    auto choices = new QGridLayout;
+    choices->setSpacing(12);
+    auto addChoice = [this, choices](int row, int column, const QString& title,
+                                    const QString& description, const std::function<void()>& action) {
+        auto card = new QGroupBox(title);
+        auto box = new QVBoxLayout(card);
+        auto text = new QLabel(description);
+        text->setWordWrap(true);
+        box->addWidget(text);
+        auto button = new QPushButton(QStringLiteral("开始"));
+        box->addWidget(button);
+        choices->addWidget(card, row, column);
+        connect(button, &QPushButton::clicked, this, action);
+    };
+    addChoice(0, 0, QStringLiteral("整机烧录"), QStringLiteral("为板卡安装完整系统。"), [this] {
+        m_opBox->setCurrentIndex(m_opBox->findData(QStringLiteral("all")));
+        m_tabs->setCurrentWidget(m_flashTab);
+    });
+    addChoice(0, 1, QStringLiteral("更新启动文件"), QStringLiteral("更新内核、设备树或 FAT 分区里的其他文件。"), [this] {
+        m_opBox->setCurrentIndex(m_opBox->findData(QStringLiteral("fat")));
+        m_tabs->setCurrentWidget(m_flashTab);
+    });
+    addChoice(1, 0, QStringLiteral("获取烧录版本"), QStringLiteral("从中心机获取已发布版本，或使用本机版本。"), [this] {
+        for (int i = 0; i < m_tabs->count(); ++i)
+            if (m_tabs->tabText(i) == QStringLiteral("内网版本库")) { m_tabs->setCurrentIndex(i); break; }
+    });
+    addChoice(1, 1, QStringLiteral("工程师工具"), QStringLiteral("定制脚本、查看说明和调试。"), [this] {
+        m_tabs->setCurrentWidget(m_presetTab);
+    });
+    homeLayout->addLayout(choices);
+    homeLayout->addStretch();
+    m_tabs->insertTab(0, home, QStringLiteral("首页"));
+    m_tabs->setCurrentWidget(home);
 
     root->addWidget(m_tabs, 1);
 }
@@ -2757,6 +2801,22 @@ void MainWindow::onFatChooseFile()
         this, QStringLiteral("选择要写入 FAT 分区的文件"), startDir);
     if (path.isEmpty())
         return;
+    const QString lowerName = QFileInfo(path).fileName().toLower();
+    if (lowerName.endsWith(QStringLiteral(".wic")) || lowerName.contains(QStringLiteral(".wic."))) {
+        QMessageBox::warning(this, QStringLiteral("请选择单个文件"),
+            QStringLiteral("这是整盘镜像。更新启动文件时请选择单独的 Image、DTB 或测试文件；整盘镜像请用于整机烧录。"));
+        return;
+    }
+    if (m_fatDtbBtn->isChecked() && !lowerName.endsWith(QStringLiteral(".dtb"))) {
+        QMessageBox::warning(this, QStringLiteral("请选择设备树"),
+            QStringLiteral("当前选择了设备树更新，请选择 .dtb 文件。"));
+        return;
+    }
+    if (m_fatKernelBtn->isChecked() && lowerName.endsWith(QStringLiteral(".dtb"))) {
+        QMessageBox::warning(this, QStringLiteral("请选择内核"),
+            QStringLiteral("这是设备树文件。请选择内核 Image，或切换到设备树更新。"));
+        return;
+    }
     m_fatLocalPath = path;
     if (m_fatLocalLabel)
         m_fatLocalLabel->setText(QFileInfo(path).fileName());
@@ -2770,6 +2830,14 @@ void MainWindow::onFatConfirm()
 {
     if (m_fatLocalPath.isEmpty() || !QFileInfo::exists(m_fatLocalPath)) {
         m_fatStatus->setText(QStringLiteral("请先点「选择文件…」选本地文件。"));
+        return;
+    }
+    const QString lowerName = QFileInfo(m_fatLocalPath).fileName().toLower();
+    if (lowerName.endsWith(QStringLiteral(".wic")) || lowerName.contains(QStringLiteral(".wic."))
+        || (m_fatDtbBtn->isChecked() && !lowerName.endsWith(QStringLiteral(".dtb")))
+        || (m_fatKernelBtn->isChecked() && lowerName.endsWith(QStringLiteral(".dtb")))) {
+        QMessageBox::warning(this, QStringLiteral("文件与更新内容不匹配"),
+            QStringLiteral("请重新选择与更新内容匹配的文件。整盘 .wic 镜像用于整机烧录。"));
         return;
     }
     onFatFileChosen(m_fatLocalPath);
@@ -4583,6 +4651,20 @@ void MainWindow::updateUi()
     else
         step = QStringLiteral("步骤 3：执行「%1」。").arg(button);
 
+    if (currentOp() == QStringLiteral("fat") && !flashing && !detecting && !extracting && !utilityRunning) {
+        if (devices.isEmpty())
+            step = QStringLiteral("第 1 步：板卡拨到串行下载，上电并连接 USB，然后检测设备。");
+        else if (!fbDevice)
+            step = QFileInfo::exists(m_bootEdit->text())
+                ? QStringLiteral("第 2 步：点击「准备板卡」，等待进入 Fastboot。")
+                : QStringLiteral("第 2 步：选择适配板卡的启动文件，再点击「准备板卡」。");
+        else if (!m_tasks.hasFatTable(media))
+            step = QStringLiteral("第 3 步：选择 SD 或 eMMC，读取板卡分区。");
+        else if (m_fatLocalPath.isEmpty())
+            step = QStringLiteral("第 4 步：选择更新内容与文件。");
+        else
+            step = QStringLiteral("第 5 步：核对目标分区，点击「确认写入」。");
+    }
     m_banner->setText(QStringLiteral("  ") + step);
     m_banner->setStyleSheet(QStringLiteral(
         "background:%1;color:%2;border-radius:6px;font-weight:600;font-size:13px;padding:8px;")
