@@ -157,6 +157,7 @@ private:
     bool m_wasFlashing = false;
 
     QLabel* m_banner = nullptr;
+    QWidget* m_homeTab = nullptr;   // 首页：仅功能入口，不显示顶部步骤横幅
     QLabel* m_dot = nullptr;
     QLabel* m_chip = nullptr;
     QLabel* m_protocol = nullptr;

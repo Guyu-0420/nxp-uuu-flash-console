@@ -46,6 +46,7 @@
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTextStream>
 #include <QTimer>
@@ -441,6 +442,7 @@ void MainWindow::buildUi()
 
     m_tabs = new QTabWidget;
     m_tabs->setDocumentMode(true);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) { updateUi(); });
     auto flashTab = new QWidget;
     auto flashLayout = new QVBoxLayout(flashTab);
     flashLayout->setContentsMargins(0, 8, 0, 0);
@@ -1276,10 +1278,11 @@ void MainWindow::buildUi()
     diagnosticsRow->addStretch(1);
 
     auto home = new QWidget;
+    m_homeTab = home;
     auto homeLayout = new QVBoxLayout(home);
     homeLayout->setContentsMargins(28, 24, 28, 24);
     homeLayout->setSpacing(14);
-    auto homeTitle = new QLabel(QStringLiteral("今天要做什么？"));
+    auto homeTitle = new QLabel(QStringLiteral("功能选择"));
     homeTitle->setStyleSheet(QStringLiteral("font-size:22px;font-weight:600;color:#101828;"));
     homeLayout->addWidget(homeTitle);
     auto homeHint = new QLabel(QStringLiteral("选择任务后，按照页面提示连接板卡并操作。"));
@@ -4669,6 +4672,12 @@ void MainWindow::updateUi()
     m_banner->setStyleSheet(QStringLiteral(
         "background:%1;color:%2;border-radius:6px;font-weight:600;font-size:13px;padding:8px;")
                                 .arg(bannerBg, bannerFg));
+    // 首页只是功能入口：先不显示顶部标签和步骤横幅，点「开始」进入功能页后再显示。
+    if (m_homeTab) {
+        const bool home = m_tabs->currentWidget() == m_homeTab;
+        m_tabs->tabBar()->setVisible(!home);
+        m_banner->setVisible(!home || flashing || detecting || extracting || utilityRunning);
+    }
     m_dot->setStyleSheet(QStringLiteral("background:%1;border-radius:5px;").arg(dot));
 
     // 分区烧录在 Fastboot 上跑；整卡烧录在串行下载上跑。
