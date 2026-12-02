@@ -588,8 +588,8 @@ void MainWindow::buildUi()
     fatLayout->setSpacing(8);
 
     auto fatHelp = new QLabel(QStringLiteral(
-        "更新 SD / eMMC 启动分区里的 Image、设备树等文件。"
-        "板子进入 Fastboot 后，选择分区和文件，再确认写入。"));
+        "操作顺序：连接板卡 → 准备板卡 → 选择文件和分区 → 确认写入"));
+    fatHelp->setStyleSheet(QStringLiteral("color:#175cd3;font-weight:600;"));
     fatHelp->setWordWrap(true);
     fatLayout->addWidget(fatHelp);
 
@@ -809,6 +809,10 @@ void MainWindow::buildUi()
     });
     taskLayout->insertWidget(0, scriptToggle);
     auto modeHeading = new QLabel;
+    auto flowHint = new QLabel(QStringLiteral("连接板卡 → 选择文件 → 确认目标 → 开始"));
+    flowHint->setWordWrap(true);
+    flowHint->setStyleSheet(QStringLiteral("color:#175cd3;"));
+    taskLayout->insertWidget(0, flowHint);
     modeHeading->setStyleSheet(QStringLiteral("font-size:17px;font-weight:600;color:#101828;"));
     taskLayout->insertWidget(0, modeHeading);
     auto applyModeLayout = [this, configBox, configForm, linuxWrap, scriptWrap, scriptToggle, modeHeading] {
@@ -2842,8 +2846,13 @@ void MainWindow::onFatChooseFile()
     QString startDir = m_tasks.config().lastDir();
     if (startDir.isEmpty())
         startDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    const QString filter = m_fatDtbBtn->isChecked()
+        ? QStringLiteral("设备树 (*.dtb);;所有文件 (*)")
+        : m_fatKernelBtn->isChecked()
+            ? QStringLiteral("内核文件 (Image Image-* *.bin);;所有文件 (*)")
+            : QStringLiteral("所有文件 (*)");
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择要写入 FAT 分区的文件"), startDir);
+        this, QStringLiteral("选择要写入 FAT 分区的文件"), startDir, filter);
     if (path.isEmpty())
         return;
     const QString lowerName = QFileInfo(path).fileName().toLower();
@@ -2911,9 +2920,13 @@ void MainWindow::onFatFileChosen(const QString& path)
     const QString key = fatPartsKey();
     const QString partition = m_fatPartBox->currentData().toString();
     const QString target = fatTargetName();
-    const QString summary = QStringLiteral("USB %1 · %2 · %3\n写入或覆盖：%4 → %5")
+    const QString source = m_tasks.hasBoardTable(media)
+        ? QStringLiteral("板卡实际读取") : QStringLiteral("系统镜像参考");
+    const QString summary = QStringLiteral(
+        "目标设备：USB %1\n目标介质：%2\n目标分区：%3\n分区来源：%4"
+        "\n本地文件：%5\n\n将写入或覆盖的文件：%6")
         .arg(devices.first().usbPath, mediaDisplayName(media), m_fatPartBox->currentText(),
-             QFileInfo(path).fileName(), target);
+             source, QFileInfo(path).fileName(), target);
     if (QMessageBox::question(this, QStringLiteral("确认写入 FAT 分区"), summary,
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes
         && key == fatPartsKey() && m_tasks.hasFatTable(media))
@@ -2940,11 +2953,11 @@ void MainWindow::onPartitionsChanged()
     if (live && !fat.isEmpty())
         m_fatStatus->setText(QStringLiteral("板端实读：%1 个 FAT 分区。选择分区和文件后确认写入。").arg(fat.size()));
     else if (live)
-        m_fatStatus->setText(QStringLiteral("板端实读：未识别到 FAT 分区，不能写入。"));
+        m_fatStatus->setText(QStringLiteral("板卡未识别出 FAT 分区。请检查目标介质和分区格式，再点击「读取板卡分区」。"));
     else if (!fat.isEmpty())
-        m_fatStatus->setText(QStringLiteral("板端未返回分区表，使用镜像分区：%1 个 FAT 分区。").arg(fat.size()));
+        m_fatStatus->setText(QStringLiteral("板卡未返回分区表，当前列出镜像参考分区：%1 个。请核对实际板卡后再操作。").arg(fat.size()));
     else
-        m_fatStatus->setText(QStringLiteral("暂无分区表：%1").arg(m_tasks.partitionsError()));
+        m_fatStatus->setText(QStringLiteral("未读取到分区：%1。请确认板卡进入 Fastboot 后重新读取，可展开串口调试查看原因。").arg(m_tasks.partitionsError()));
     updateUi();
 }
 
@@ -4092,7 +4105,7 @@ void MainWindow::onUtility(const QString& title, bool ok, const QString& message
                 QStringLiteral("命令已执行：uuu 输出 %1。")
                     .arg(message.isEmpty() ? QStringLiteral("Okay") : message));
         } else if (title == QStringLiteral("写入 FAT 分区文件")) {
-            m_utilityResult->setText(QStringLiteral("FAT 分区写入成功。"));
+            m_utilityResult->setText(QStringLiteral("文件写入完成。读回校验：未执行；重启验证：未执行。"));
         } else {
             m_utilityResult->setText(
                 QStringLiteral("重启设备成功：uuu 输出 %1，板子会重新启动。")
@@ -4211,7 +4224,7 @@ void MainWindow::updateStages(TaskStage stage, TaskState state)
 void MainWindow::updateResult(const TaskRecord& task)
 {
     if (task.state == TaskState::Succeeded) {
-        m_result->setText(QStringLiteral("成功，退出码 %1，耗时 %2")
+        m_result->setText(QStringLiteral("写入完成（退出码 %1，耗时 %2）。校验和重启结果请查看下方提示。")
                               .arg(task.exitCode)
                               .arg(durationText(task.startedAt, task.endedAt)));
         m_bootCheck->setVisible(true);
@@ -4746,8 +4759,10 @@ void MainWindow::updateUi()
         if (utilityRunning
             && m_tasks.utilityTitle() == QStringLiteral("进入 Bootloader"))
             m_enterBootloaderStatus->setText(QStringLiteral("正在进入 Bootloader…进入后可烧录分区。"));
+        else if (fbDevice)
+            m_enterBootloaderStatus->setText(QStringLiteral("板卡已进入 Fastboot，可以读取分区。"));
         else if (bootloaderOk)
-            m_enterBootloaderStatus->setText(QStringLiteral("拨码置于串行下载、上电后点左边：只进 Fastboot，不写存储。"));
+            m_enterBootloaderStatus->setText(QStringLiteral("请先连接串行下载模式的板卡，再点击准备板卡。"));
         else
             m_enterBootloaderStatus->setText(QStringLiteral("先选启动文件（imx-boot-*）。"));
     }

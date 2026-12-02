@@ -2,6 +2,7 @@
 #include "api/ReleaseHttpServer.h"
 #include "task/ReleaseStore.h"
 #include <QClipboard>
+#include <QPointer>
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
@@ -32,7 +33,8 @@
 namespace {
 struct Result { QString error; QJsonArray releases; };
 QByteArray request(QNetworkAccessManager& net, const QUrl& url, const QByteArray& token,
-                   QFile* target, QString* error)
+                   QFile* target, QString* error,
+                   const std::function<void(qint64, qint64)>& progress)
 {
     QNetworkRequest req(url);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -40,6 +42,9 @@ QByteArray request(QNetworkAccessManager& net, const QUrl& url, const QByteArray
     qint64 offset = target ? target->size() : 0;
     if (offset) req.setRawHeader("Range", "bytes=" + QByteArray::number(offset) + "-");
     auto reply = net.get(req);
+    QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [progress, offset](qint64 done, qint64 total) {
+        progress(offset + done, total < 0 ? -1 : offset + total);
+    });
     QEventLoop loop;
     QTimer timeout;
     timeout.setSingleShot(true);
@@ -182,6 +187,13 @@ QWidget* createReleaseApiPanel(QWidget* parent)
         if (!ReleaseStore::validId(id) || base.isEmpty() || remoteToken->text().isEmpty()) return;
         const QString cache = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("releases");
         const QString tokenCopy = remoteToken->text();
+        const QPointer<QLabel> statusGuard(status);
+        auto report = [statusGuard](const QString& message) {
+            if (!statusGuard) return;
+            QMetaObject::invokeMethod(statusGuard, [statusGuard, message] {
+                if (statusGuard) statusGuard->setText(message);
+            }, Qt::QueuedConnection);
+        };
         status->setText(QStringLiteral("正在下载并校验，时间取决于镜像大小…"));
         download->setEnabled(false);
         auto watcher = new QFutureWatcher<QString>(panel);
@@ -213,12 +225,20 @@ QWidget* createReleaseApiPanel(QWidget* parent)
                 QFile file(filename);
                 if (!file.open(QIODevice::ReadWrite) || !file.seek(file.size())) return file.errorString();
                 QUrl url(base); url.setPath("/v1/releases/" + id + "/files/" + name);
-                QString error; request(net,url,tokenCopy.toUtf8(),&file,&error);
+                report(QStringLiteral("正在下载：%1").arg(name));
+                QString error;
+                request(net, url, tokenCopy.toUtf8(), &file, &error, [report, name](qint64 done, qint64 total) {
+                    const QString amount = total > 0
+                        ? QStringLiteral("%1 / %2 MiB").arg(done / 1048576).arg(total / 1048576)
+                        : QStringLiteral("%1 MiB").arg(done / 1048576);
+                    report(QStringLiteral("正在下载 %1：%2").arg(name, amount));
+                });
                 if (!error.isEmpty()) {
                     file.close();
                     if (error.contains("416")) file.remove();
                     return error;
                 }
+                report(QStringLiteral("正在校验：%1").arg(name));
                 file.flush(); file.seek(0);
                 QCryptographicHash hash(QCryptographicHash::Sha256);
                 if (!hash.addData(&file) || QString::fromLatin1(hash.result().toHex()) != it.value().toString()) {

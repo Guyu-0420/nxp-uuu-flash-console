@@ -59,6 +59,10 @@ QWidget* createReleasePanel(TaskManager& tasks, QWidget* parent, std::function<R
     form->addRow(QString(), fetch);
     form->addRow(QStringLiteral("本地版本"), offline);
     form->addRow(QString(), burn);
+    auto role = new QComboBox;
+    role->addItem(QStringLiteral("中心机：发布版本"));
+    role->addItem(QStringLiteral("工位：下载并烧录"));
+    layout->addWidget(role);
     layout->addLayout(form);
     layout->addWidget(status);
     layout->addStretch();
@@ -87,6 +91,21 @@ QWidget* createReleasePanel(TaskManager& tasks, QWidget* parent, std::function<R
     auto localRefresh = new QPushButton(QStringLiteral("刷新本地版本"));
     form->insertRow(form->rowCount() - 1, QString(), localRefresh);
     QObject::connect(localRefresh, &QPushButton::clicked, panel, [=] { list(offline, cache); });
+    auto showRole = [=] {
+        const bool center = role->currentIndex() == 0;
+        form->setRowVisible(publishPreset, center);
+        form->setRowVisible(publish, center);
+        form->setRowVisible(online, !center);
+        form->setRowVisible(fetch, !center);
+        form->setRowVisible(offline, !center);
+        form->setRowVisible(localRefresh, !center);
+        form->setRowVisible(burn, !center);
+        guide->setText(center
+            ? QStringLiteral("中心机：选择版本库目录，调试脚本后发布版本。")
+            : QStringLiteral("工位：填写共享路径并刷新版本，下载后选择本地版本和 USB 烧录。API 下载请打开「API 下载」页面。"));
+    };
+    QObject::connect(role, &QComboBox::currentIndexChanged, panel, showRole);
+    showRole();
     auto reload = [=] {
         const QString path = root->text().trimmed();
         QSettings().setValue("release/share", path);
