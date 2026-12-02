@@ -84,6 +84,9 @@ QWidget* createReleasePanel(TaskManager& tasks, QWidget* parent, std::function<R
         }
     };
     list(offline, cache);
+    auto localRefresh = new QPushButton(QStringLiteral("刷新本地版本"));
+    form->insertRow(form->rowCount() - 1, QString(), localRefresh);
+    QObject::connect(localRefresh, &QPushButton::clicked, panel, [=] { list(offline, cache); });
     auto reload = [=] {
         const QString path = root->text().trimmed();
         QSettings().setValue("release/share", path);

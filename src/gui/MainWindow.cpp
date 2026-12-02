@@ -2,6 +2,7 @@
 
 #include "gui/AppIcon.h"
 #include "gui/ReleasePanel.h"
+#include "gui/ReleaseApiPanel.h"
 #include "gui/TaskHistoryDialog.h"
 #include "task/BspPackage.h"
 #include "uuu/OutputParser.h"
@@ -1125,6 +1126,8 @@ void MainWindow::buildUi()
         recipe.script = ScriptPreset::render(preset, portable, true);
         return recipe;
     }), QStringLiteral("内网版本库"));
+
+    m_tabs->addTab(createReleaseApiPanel(m_tabs), QStringLiteral("API 下载"));
 
     // 串口：板子的 DEBUG UART。uuu 只看得见 USB 阶段，SPL 起不来时原因只在串口上；
     // 板子没进 Fastboot 时 uuu 也发不出命令，得从串口进 U-Boot 控制台。

@@ -77,6 +77,10 @@ add_executable(uuu-flash-console
     src/uuu/ScriptPreset.cpp
     src/serial/SerialConsole.h
     src/serial/SerialConsole.cpp
+    src/api/ReleaseHttpServer.cpp
+    src/api/ReleaseHttpServer.h
+    src/gui/ReleaseApiPanel.cpp
+    src/gui/ReleaseApiPanel.h
     src/api/FlashApiServer.h
     src/api/FlashApiServer.cpp
     src/gui/AppIcon.h
@@ -179,6 +183,15 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+
+    add_executable(release-http-tests tests/ReleaseHttpTest.cpp
+        src/api/ReleaseHttpServer.cpp src/task/ReleaseStore.cpp)
+    target_include_directories(release-http-tests PRIVATE src)
+    target_link_libraries(release-http-tests PRIVATE Qt6::Test Qt6::Network)
+    add_test(NAME release-http-tests COMMAND release-http-tests)
+    if(WIN32)
+        uvs_copy_runtime_dlls(release-http-tests)
+    endif()
 
     add_executable(operation-scope-tests
         tests/OperationScopeTest.cpp src/api/FlashApiServer.cpp src/task/TaskManager.cpp
