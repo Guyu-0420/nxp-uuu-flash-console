@@ -4,6 +4,8 @@
 #include "gui/ReleasePanel.h"
 #include "gui/TaskHistoryDialog.h"
 #include "task/BspPackage.h"
+#include "uuu/OutputParser.h"
+#include "uuu/ScriptBuilder.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -48,6 +50,8 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
+#include <QMap>
+#include <algorithm>
 #include <QVBoxLayout>
 
 namespace {
@@ -261,13 +265,37 @@ MainWindow::MainWindow(QWidget* parent)
     connect(&m_tasks, &TaskManager::taskChanged, this, &MainWindow::onTask);
     connect(&m_tasks, &TaskManager::logLine, this, &MainWindow::onLog);
     connect(&m_tasks, &TaskManager::devicesChanged, this, [this] { updateUi(); });
-    connect(&m_tasks, &TaskManager::activityChanged, this, [this] { updateUi(); });
+    m_utilityTimer = new QTimer(this);
+    m_utilityTimer->setInterval(1000);
+    connect(m_utilityTimer, &QTimer::timeout, this, [this] { updateUi(); });
+    connect(&m_tasks, &TaskManager::activityChanged, this, [this] {
+        // utility（读回校验 / 手动命令 / 重启）运行时每秒刷新状态，让「已等待 Ns」能走。
+        if (m_tasks.isUtilityRunning()) {
+            if (!m_utilityClock.isValid())
+                m_utilityClock.start();
+            m_utilityTimer->start();
+        } else {
+            m_utilityTimer->stop();
+            m_utilityClock.invalidate();
+            m_utilityPercent = -1;
+        }
+        updateUi();
+    });
+    connect(&m_tasks, &TaskManager::utilityProgress, this, [this](int percent) {
+        m_utilityPercent = percent;
+        updateUi();
+    });
     connect(&m_tasks, &TaskManager::utilityFinished, this, &MainWindow::onUtility);
     connect(m_detectBtn, &QPushButton::clicked, this, &MainWindow::detect);
     connect(m_startBtn, &QPushButton::clicked, this, &MainWindow::startFlash);
+    connect(m_enterBootloaderBtn, &QPushButton::clicked, this, &MainWindow::enterBootloader);
+    connect(m_opBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) { updateUi(); });
     connect(m_cancelBtn, &QPushButton::clicked, this, [this] {
         if (m_extractor.isRunning())
             m_extractor.cancel();
+        else if (m_tasks.isUtilityRunning())
+            m_tasks.cancelUtility();
         else
             m_tasks.cancelAll();
     });
@@ -398,6 +426,8 @@ void MainWindow::buildUi()
     deviceRow->addWidget(fieldPair(QStringLiteral("状态"), &m_chip));
     m_protocol = new QLabel;
     m_usb = new QLabel;
+    deviceRow->addWidget(fieldPair(QStringLiteral("协议"), &m_protocol));
+    deviceRow->addWidget(fieldPair(QStringLiteral("USB"), &m_usb));
     deviceRow->addStretch(1);
     m_detectBtn = new QPushButton(QStringLiteral("检测设备"));
     deviceRow->addWidget(m_detectBtn);
@@ -443,7 +473,7 @@ void MainWindow::buildUi()
     m_linuxName = fileName(QStringLiteral("未选择"));
     m_bootBrowse = new QPushButton(QStringLiteral("更换…"));
     m_linuxBrowse = new QPushButton(QStringLiteral("更换…"));
-    m_bootBrowse->setToolTip(QStringLiteral("替换单个文件。常规流程使用「选择镜像包…」。"));
+    m_bootBrowse->setToolTip(QStringLiteral("替换单个文件。"));
     m_linuxBrowse->setToolTip(m_bootBrowse->toolTip());
 
     m_bootMissing = new QLabel;
@@ -469,14 +499,9 @@ void MainWindow::buildUi()
 
     m_mediaBox = new QComboBox;
     m_mediaBox->setToolTip(QStringLiteral(
-        "目标介质须与启动拨码一致：SD 卡 / eMMC / NAND / QSPI NOR / SPI NAND / NVMe。\n"
         "SD、eMMC、NVMe 写入整卡镜像；NAND、QSPI、SPI NAND 仅写入启动文件。"));
-    auto targetHint = new QLabel(QStringLiteral("须与拨码一致"));
-    targetHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     auto targetRow = new QHBoxLayout;
-    targetRow->setSpacing(12);
     targetRow->addWidget(m_mediaBox);
-    targetRow->addWidget(targetHint);
     targetRow->addStretch(1);
     configForm->addRow(QStringLiteral("目标介质"), targetRow);
     connect(m_mediaBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
@@ -517,10 +542,6 @@ void MainWindow::buildUi()
     connect(m_scriptShowBtn, &QPushButton::clicked, this, &MainWindow::showScriptContents);
     connect(m_scriptUploadBtn, &QPushButton::clicked, this, &MainWindow::chooseCustomScript);
 
-    m_zipBtn = new QPushButton(QStringLiteral("选择镜像包…"));
-    m_zipBtn->setObjectName(QStringLiteral("startButton"));
-    m_zipBtn->setToolTip(QStringLiteral("选择 BSP 压缩包，填入启动文件与系统镜像"));
-    connect(m_zipBtn, &QPushButton::clicked, this, &MainWindow::chooseZip);
     m_extractTimer = new QTimer(this);
     m_extractTimer->setInterval(1000);
     connect(m_extractTimer, &QTimer::timeout, this, [this] {
@@ -542,10 +563,6 @@ void MainWindow::buildUi()
     m_versionHint = new QLabel;
     m_versionHint->setWordWrap(true);
     m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-    auto zipRow = new QHBoxLayout;
-    zipRow->addWidget(m_zipBtn);
-    zipRow->addStretch(1);
-    configForm->addRow(QStringLiteral("镜像包"), zipRow);
     configForm->addRow(QStringLiteral("启动文件"), bootWrap);
     configForm->addRow(QStringLiteral("系统镜像"), linuxWrap);
     m_autoVerify = new QCheckBox(QStringLiteral("烧录成功后自动读回校验（CRC）"));
@@ -558,9 +575,9 @@ void MainWindow::buildUi()
     configForm->addRow(QStringLiteral("烧录后"), m_autoVerify);
     configForm->addRow(QString(), m_versionHint);
 
-    auto fatBox = new QGroupBox(QStringLiteral("更新启动分区文件"));
-    fatBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    auto fatLayout = new QVBoxLayout(fatBox);
+    m_fatBox = new QGroupBox(QStringLiteral("更新启动分区文件"));
+    m_fatBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto fatLayout = new QVBoxLayout(m_fatBox);
     fatLayout->setSpacing(8);
 
     auto fatHelp = new QLabel(QStringLiteral(
@@ -573,37 +590,72 @@ void MainWindow::buildUi()
     m_fatStatus->setWordWrap(true);
     m_fatStatus->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     fatLayout->addWidget(m_fatStatus);
-    m_fatMedia = new QLabel;
-    m_fatMedia->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-    fatLayout->addWidget(m_fatMedia);
+
+    auto fatForm = new QFormLayout;
+    fatForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    fatForm->setHorizontalSpacing(12);
+
+    m_fatDevice = new QLabel(QStringLiteral("—"));
+    m_fatDevice->setStyleSheet(QStringLiteral("color:#344054;font-weight:400;"));
+    fatForm->addRow(QStringLiteral("目标设备"), m_fatDevice);
+
+    m_fatMedia = new QLabel(QStringLiteral("—"));
+    m_fatMedia->setStyleSheet(QStringLiteral("color:#344054;font-weight:400;"));
+    fatForm->addRow(QStringLiteral("目标介质"), m_fatMedia);
 
     m_fatPartBox = new QComboBox;
     m_fatPartBox->setPlaceholderText(QStringLiteral("等待读取板端分区"));
     m_fatPartBox->setEnabled(false);
-    m_fatReadBtn = new QPushButton(QStringLiteral("读取分区"));
+    fatForm->addRow(QStringLiteral("目标分区"), m_fatPartBox);
+
+    // 更新内容：单选，决定写进 FAT 分区的目标文件名。
+    m_fatKernelBtn = new QToolButton;
+    m_fatKernelBtn->setText(QStringLiteral("内核 Image"));
+    m_fatDtbBtn = new QToolButton;
+    m_fatDtbBtn->setText(QStringLiteral("设备树 DTB"));
+    m_fatOtherBtn = new QToolButton;
+    m_fatOtherBtn->setText(QStringLiteral("其他文件"));
+    for (QToolButton* btn : {m_fatKernelBtn, m_fatDtbBtn, m_fatOtherBtn}) {
+        btn->setCheckable(true);
+        btn->setAutoExclusive(true);
+    }
+    m_fatKernelBtn->setChecked(true);
+    auto contentRow = new QHBoxLayout;
+    contentRow->setSpacing(8);
+    contentRow->addWidget(m_fatKernelBtn);
+    contentRow->addWidget(m_fatDtbBtn);
+    contentRow->addWidget(m_fatOtherBtn);
+    contentRow->addStretch(1);
+    fatForm->addRow(QStringLiteral("更新内容"), contentRow);
+
+    m_fatLocalLabel = new QLabel(QStringLiteral("未选择"));
+    m_fatLocalLabel->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+    m_fatLocalLabel->setWordWrap(true);
+    m_fatChooseBtn = new QPushButton(QStringLiteral("选择文件…"));
+    auto localRow = new QHBoxLayout;
+    localRow->setSpacing(8);
+    localRow->addWidget(m_fatLocalLabel, 1);
+    localRow->addWidget(m_fatChooseBtn);
+    fatForm->addRow(QStringLiteral("本地文件"), localRow);
+
+    fatLayout->addLayout(fatForm);
+
+    m_fatReadBtn = new QPushButton(QStringLiteral("读取板卡分区"));
     m_fatReadBtn->setToolTip(QStringLiteral(
-        "从当前 Fastboot 设备读取分区表。选择分区与文件后，还需要确认写入。"));
-    m_fatWriteBtn = new QPushButton(QStringLiteral("选择文件写入…"));
-    m_fatWriteBtn->setToolTip(QStringLiteral(
-        "选择电脑上的文件，确认后写入所选 FAT 分区的根目录。\n"
-        "只支持根目录，不支持子目录。"));
-    auto fatRow = new QHBoxLayout;
-    fatRow->setSpacing(8);
-    fatRow->addWidget(new QLabel(QStringLiteral("FAT 分区")));
-    fatRow->addWidget(m_fatPartBox, 1);
-    fatRow->addWidget(m_fatReadBtn);
-    fatRow->addWidget(m_fatWriteBtn);
-    fatLayout->addLayout(fatRow);
+        "设备停在 Fastboot 时读取分区表（mmc part）。单个 FAT 分区自动选中。"));
+    m_fatConfirmBtn = new QPushButton(QStringLiteral("确认写入"));
+    m_fatConfirmBtn->setToolTip(QStringLiteral(
+        "把所选本地文件写入 FAT 分区根目录（uuu -b fat_write）。只支持根目录。"));
+    auto fatActions = new QHBoxLayout;
+    fatActions->setSpacing(8);
+    fatActions->addWidget(m_fatReadBtn);
+    fatActions->addStretch(1);
+    fatActions->addWidget(m_fatConfirmBtn);
+    fatLayout->addLayout(fatActions);
 
-    m_fatDrop = new DropZone;
-    m_fatDrop->setText(QStringLiteral("也可以把文件拖到这里，确认后写入"));
-    m_fatDrop->setMinimumHeight(40);
-    m_fatDrop->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    fatLayout->addWidget(m_fatDrop, 1);
-
-    connect(m_fatDrop, &DropZone::fileDropped, this, &MainWindow::onFatFileChosen);
     connect(m_fatReadBtn, &QPushButton::clicked, this, &MainWindow::refreshFatPartitions);
-    connect(m_fatWriteBtn, &QPushButton::clicked, this, &MainWindow::onFatWriteClicked);
+    connect(m_fatChooseBtn, &QPushButton::clicked, this, &MainWindow::onFatChooseFile);
+    connect(m_fatConfirmBtn, &QPushButton::clicked, this, &MainWindow::onFatConfirm);
 
     m_verifyBtn = new QPushButton(QStringLiteral("读回校验（CRC）"));
     m_resetBtn = new QPushButton(QStringLiteral("重启设备"));
@@ -614,6 +666,32 @@ void MainWindow::buildUi()
     auto taskBox = new QGroupBox(QStringLiteral("烧录任务"));
     taskBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     auto taskLayout = new QVBoxLayout(taskBox);
+
+    // 步骤 1：进入 Bootloader（前提：拨码置于串行下载、已选启动文件）。
+    auto enterBootRow = new QHBoxLayout;
+    m_enterBootloaderBtn = new QPushButton(QStringLiteral("进入 Bootloader"));
+    m_enterBootloaderBtn->setToolTip(QStringLiteral(
+        "拨码置于串行下载、上电后点这里：uuu -b spl 只把 Bootloader 送进内存并进 Fastboot，不写存储。"));
+    m_enterBootloaderStatus = new QLabel(QStringLiteral("板子没进 Fastboot 时先点这里。"));
+    m_enterBootloaderStatus->setWordWrap(true);
+    m_enterBootloaderStatus->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
+    enterBootRow->addWidget(m_enterBootloaderBtn);
+    enterBootRow->addWidget(m_enterBootloaderStatus, 1);
+    taskLayout->addLayout(enterBootRow);
+
+    // 步骤 2：烧录方式（整卡烧录 / 分区烧录）。
+    auto opRow = new QHBoxLayout;
+    opRow->addWidget(new QLabel(QStringLiteral("烧录方式")));
+    m_opBox = new QComboBox;
+    m_opBox->addItem(QStringLiteral("整卡烧录"), QStringLiteral("all"));
+    m_opBox->addItem(QStringLiteral("分区烧录"), QStringLiteral("fat"));
+    m_opBox->setToolTip(QStringLiteral(
+        "整卡烧录：写启动文件与系统镜像；分区烧录：只写文件到 FAT 分区。"));
+    opRow->addWidget(m_opBox, 1);
+    taskLayout->addLayout(opRow);
+    // 分区烧录的分区/文件选择就放在烧录方式下面，选中才显示。
+    taskLayout->addWidget(m_fatBox);
+
     m_jobKind = new QLabel(QStringLiteral("整卡烧录"));
     m_jobKind->setStyleSheet(QStringLiteral("font-size:13px;font-weight:600;color:#101828;"));
     m_jobDetail = new QLabel;
@@ -625,7 +703,6 @@ void MainWindow::buildUi()
     taskLayout->addWidget(m_jobKind);
     taskLayout->addWidget(m_jobDetail);
     taskLayout->addWidget(m_jobScript);
-    taskLayout->addSpacing(8);
     auto actions = new QHBoxLayout;
     m_startBtn = new QPushButton(QStringLiteral("开始整卡烧录"));
     m_startBtn->setObjectName(QStringLiteral("startButton"));
@@ -636,6 +713,10 @@ void MainWindow::buildUi()
     actions->addWidget(m_cancelBtn);
     taskLayout->addLayout(actions);
 
+    // 阶段条 + 进度条：放在三个烧录方式下面，右列留给烧录脚本。
+    auto progressBox = new QGroupBox(QStringLiteral("烧录进度"));
+    progressBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto progressLayout = new QVBoxLayout(progressBox);
     auto steps = new QHBoxLayout;
     steps->setSpacing(6);
     m_stageTitles = {
@@ -650,13 +731,15 @@ void MainWindow::buildUi()
         m_steps.push_back(label);
         steps->addWidget(label, 1);
     }
-    taskLayout->addLayout(steps);
+    progressLayout->addLayout(steps);
 
     m_progress = new QProgressBar;
     m_progress->setRange(0, 100);
     m_progress->setValue(0);
     m_progress->setFormat(QStringLiteral("当前步骤 %p%"));
-    taskLayout->addWidget(m_progress);
+    progressLayout->addWidget(m_progress);
+    // 烧录进度放在三个烧录方式下面。
+    taskLayout->addWidget(progressBox);
 
     m_result = new QLabel(QStringLiteral("—"));
     m_result->setWordWrap(true);
@@ -680,23 +763,32 @@ void MainWindow::buildUi()
     m_sdInfo->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
     m_sdInfo->setToolTip(QStringLiteral("来自本机的烧录记录（tasks.json），不是从 SD 卡读取。"));
     taskLayout->addWidget(m_sdInfo);
-    taskLayout->addStretch(1);
 
-    // 左列：设备 + 烧录配置 + FAT 写入；右列：烧录任务。
+    // 右列只放实际烧录脚本：自定义 .lst 显示文件内容，内置脚本显示要执行的 uuu 命令。
+    auto jobScriptBox = new QGroupBox(QStringLiteral("烧录脚本"));
+    jobScriptBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    auto jobScriptLayout = new QVBoxLayout(jobScriptBox);
+    m_jobScriptView = new QPlainTextEdit;
+    m_jobScriptView->setObjectName(QStringLiteral("jobScriptView"));
+    m_jobScriptView->setReadOnly(true);
+    m_jobScriptView->setLineWrapMode(QPlainTextEdit::NoWrap);
+    jobScriptLayout->addWidget(m_jobScriptView);
+
+    // 左列：设备 + 烧录配置 + 烧录任务 + 分区烧录；右列：烧录脚本。
     auto leftCol = new QWidget;
     auto leftLayout = new QVBoxLayout(leftCol);
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->setSpacing(10);
     leftLayout->addWidget(deviceBox);
     leftLayout->addWidget(configBox);
-    leftLayout->addWidget(fatBox, 1);
+    leftLayout->addWidget(taskBox, 1);
 
     auto pageCols = new QWidget;
     auto columns = new QHBoxLayout(pageCols);
     columns->setContentsMargins(0, 0, 0, 0);
     columns->setSpacing(10);
     columns->addWidget(leftCol, 3);
-    columns->addWidget(taskBox, 2);
+    columns->addWidget(jobScriptBox, 2);
 
     // 整个页面放进滚动区：窗口变小时内部滚动，各模块保持自然尺寸，不互相挤压。
     // 显式给出可收缩的最小高度：否则滚动区会把内容的 minimumSizeHint 传给窗口，窗口就再也缩不小。
@@ -712,10 +804,11 @@ void MainWindow::buildUi()
     m_flashScroll->setMinimumHeight(200);
     flashLayout->addWidget(m_flashScroll, 1);
 
+    // 调试工具开关放在面板上方：展开的面板在开关下方，不会“弹在上面”。
     auto diagnosticsRow = new QHBoxLayout;
     diagnosticsRow->setContentsMargins(0, 8, 0, 0);
     diagnosticsRow->addWidget(new QLabel(QStringLiteral("调试工具")));
-    flashLayout->addLayout(diagnosticsRow);
+    pageLayout->addLayout(diagnosticsRow);
 
     auto logPanel = new QWidget;
     auto logLayout = new QVBoxLayout(logPanel);
@@ -740,8 +833,8 @@ void MainWindow::buildUi()
     manualRow->setSpacing(6);
     m_manualEdit = new QLineEdit;
     m_manualEdit->setPlaceholderText(
-        QStringLiteral("手动命令（设备须停在 Fastboot），如 saveenv / env default -a / mmc dev 0"));
-    m_manualEdit->setToolTip(QStringLiteral("发送后由 uuu 执行：FB: ucmd <命令>。"));
+        QStringLiteral("手动命令（设备须停在 Fastboot），如 saveenv / mmc dev 0；也支持 -lsusb 等 uuu 命令"));
+    m_manualEdit->setToolTip(QStringLiteral("普通命令走 FB: ucmd；以 - 开头或 FB:/SDP: 等阶段命令按 uuu 原样执行。"));
     m_manualSendBtn = new QPushButton(QStringLiteral("发送命令"));
     manualRow->addWidget(new QLabel(QStringLiteral("手动命令")));
     manualRow->addWidget(m_manualEdit, 1);
@@ -782,7 +875,15 @@ void MainWindow::buildUi()
             add("查看内存", "cat /proc/meminfo");
             break;
         case 1:
+            add("列出 MMC 设备", "mmc list");
+            add("查看当前 MMC 信息", "mmc info");
+            add("查看当前 MMC 分区", "mmc part");
+            add("查看启动参数", "printenv bootargs");
+            add("查看 U-Boot 版本", "version");
+            add("列出可用命令", "help");
+            break;
         case 2:
+            add("列出 USB 设备（uuu -lsusb）", "-lsusb");
             add("列出 MMC 设备", "mmc list");
             add("查看当前 MMC 信息", "mmc info");
             add("查看当前 MMC 分区", "mmc part");
@@ -1128,6 +1229,7 @@ void MainWindow::buildUi()
         // 新开一路串口：状态重新识别，别沿用上一次的。
         m_serialBoardState = SerialConsole::BoardState::Unknown;
         m_serialMedium = SerialConsole::BootMedium::Unknown;
+        m_serialText.clear();
         updateSerialStateLabel();
         // 波特率填了非标准值时实际按 115200 打开：把框里改回真实值，别让显示和实际不一致。
         m_serialBaudBox->setCurrentText(QString::number(baud));
@@ -1163,6 +1265,10 @@ void MainWindow::buildUi()
         return FlashDiagnostic{toggle, panel};
     };
     m_serialDiagnostic = addDiagnostic(QStringLiteral("串口调试"), serialPanel);
+    connect(m_serialDiagnostic.toggle, &QToolButton::toggled, this, [this](bool on) {
+        if (on)
+            autoOpenLoginPort();
+    });
     m_outputDiagnostic = addDiagnostic(QStringLiteral("命令行输出"), logPanel);
     diagnosticsRow->addStretch(1);
 
@@ -1204,7 +1310,7 @@ void MainWindow::showGuide(int index)
          "操作\n"
          "1. 拨码置于串行下载，USB 接下载口，上电。\n"
          "2. 在「烧录」选择板型与介质。介质与拨码一致。\n"
-         "3. 「选择镜像包…」指定 BSP 压缩包。\n"
+         "3. 用「启动文件」「系统镜像」右侧「更换…」指定文件。\n"
          "4. 执行「开始整卡烧录」。烧录中可「取消」。\n"
          "5. 设备每 5 秒自动检测，也可执行「检测设备」。\n"
          "6. 完成后断电，拨码切回目标介质并上电。串口进入系统后勾选确认。",
@@ -1214,7 +1320,7 @@ void MainWindow::showGuide(int index)
          "NXP Linux BSP 压缩包。按当前板型提取启动文件与系统镜像，并核对版本。\n\n"
          "操作\n"
          "1. 先选择板型。\n"
-         "2. 「选择镜像包…」。\n"
+         "2. 用「启动文件」「系统镜像」右侧「更换…」指定文件。\n"
          "3. 「启动文件」「系统镜像」显示文件名，下方显示版本。\n"
          "4. 版本不一致时禁止烧录，重新选择同一压缩包。\n\n"
          "替换单个文件使用对应行的「更换…」。",
@@ -1488,8 +1594,35 @@ bool MainWindow::confirmMixedChips()
     return answer == QMessageBox::Yes;
 }
 
+// 当前选中的烧录方式：all（整卡烧录）/ fat（分区烧录，写 FAT 分区文件）。
+QString MainWindow::currentOp() const
+{
+    return m_opBox ? m_opBox->currentData().toString() : QStringLiteral("all");
+}
+
+// 「进入 Bootloader」：uuu -b spl，只把 Bootloader 送进内存并进 Fastboot，不写存储。
+void MainWindow::enterBootloader()
+{
+    if (m_bootEdit->text().isEmpty() || !QFileInfo::exists(m_bootEdit->text())) {
+        QMessageBox::warning(this, QStringLiteral("缺少启动文件"),
+                             QStringLiteral("请先选择启动文件（imx-boot-*），再进入 Bootloader。"));
+        return;
+    }
+    FlashRequest request;
+    request.bootloaderPath = m_bootEdit->text();
+    request.media = currentMedia();
+    m_utilityResult->clear();
+    m_holdResult = false;
+    m_tasks.enterBootloader(request);
+}
+
 void MainWindow::startFlash()
 {
+    // 分区烧录：走 FAT 文件写入（要求板子停在 Fastboot）。
+    if (currentOp() == QStringLiteral("fat")) {
+        onFatConfirm();
+        return;
+    }
     if (!confirmMixedChips())
         return;
     // 引导镜像 / 整卡镜像填反了：uuu 只会报「等待 Fastboot 超时」，这里直接拦下来。
@@ -2105,19 +2238,13 @@ void MainWindow::flashSelectedScript(const QString& path, const QString& media)
         m_utilityResult->setText(m_tasks.flashSelectedScript(path, media, port));
 }
 
-// 「发送命令」：把输入框里的一条 U-Boot 命令发给停在 Fastboot 的板子。
-// 允许直接粘贴整条 uuu 命令（`FB: ucmd xxx`），会自动去掉前缀。
+// 「发送命令」：把输入框里的一条命令发给停在 Fastboot 的板子。
+// 普通命令走 FB: ucmd；以 - 开头或 FB:/SDP: 等阶段命令按 uuu 原样执行（见 TaskManager::sendManualCommand）。
 void MainWindow::sendManualCommand()
 {
     if (!m_manualEdit)
         return;
-    QString command = m_manualEdit->text().trimmed();
-    if (command.isEmpty())
-        return;
-    if (command.startsWith(QStringLiteral("FB:"), Qt::CaseInsensitive))
-        command = command.mid(3).trimmed();
-    if (command.startsWith(QStringLiteral("ucmd "), Qt::CaseInsensitive))
-        command = command.mid(5).trimmed();
+    const QString command = m_manualEdit->text().trimmed();
     if (command.isEmpty())
         return;
     m_manualEdit->clear();
@@ -2140,11 +2267,15 @@ void MainWindow::refreshSerialPorts()
     const QSignalBlocker blocker(m_serialPortBox);
     m_serialPortBox->clear();
     const BoardProfile board = serialBoard();
+
+    // 登录串口：板型给了相对位置（第 N 路）就按同一桥接芯片分组、按 COM 号排序取第 N 个，
+    // 这样换电脑、COM 号变了也能自动选对；给了绝对 COM 号则优先用绝对号。
+    const QString loginPort = loginPortByIndex(board);
+
     for (const SerialConsole::SerialPortEntry& entry : m_serialPorts) {
         // 板子的调试口标出来，免得选到电脑自带的虚拟口（如 Intel AMT）。
         QString label = entry.label();
-        if (!board.loginSerial.isEmpty()
-            && entry.portName.compare(board.loginSerial, Qt::CaseInsensitive) == 0) {
+        if (!loginPort.isEmpty() && entry.portName.compare(loginPort, Qt::CaseInsensitive) == 0) {
             label += QStringLiteral("（登录串口）");
         } else if (entry.looksLikeDebugUart()) {
             label += QStringLiteral("（疑似调试口）");
@@ -2152,6 +2283,8 @@ void MainWindow::refreshSerialPorts()
         m_serialPortBox->addItem(label, entry.portName);
     }
     int at = m_serialPortBox->findData(saved);
+    if (at < 0 && !loginPort.isEmpty())
+        at = m_serialPortBox->findData(loginPort);
     if (at < 0) {
         // 没记住端口时自动选像调试口的那个，省得选到电脑自带的口。
         for (int i = 0; i < m_serialPorts.size(); ++i) {
@@ -2162,6 +2295,91 @@ void MainWindow::refreshSerialPorts()
         }
     }
     m_serialPortBox->setCurrentIndex(at >= 0 ? at : 0);
+}
+
+// 按相对位置找登录串口：板型给了绝对 COM 号就直接用；
+// 否则按同一桥接芯片（VID/PID）分组、按 COM 号排序，取第 N 路（b*.loginSerialIndex）。
+QString MainWindow::loginPortByIndex(const BoardProfile& board) const
+{
+    const auto comNumber = [](const QString& name) {
+        const int at = name.indexOf(QRegularExpression(QStringLiteral("[0-9]")));
+        return at < 0 ? 0 : name.mid(at).toInt();
+    };
+    // 桥接芯片的多路口在描述里带通道字母（如 USB-Enhanced-SERIAL-A/B/C/D）：
+    // 第 N 路 = 第 N 个字母。注意 COM 号顺序常和通道顺序对不上（A=15、C=14），所以不能按 COM 号排。
+    const auto channelIndex = [](const SerialConsole::SerialPortEntry& entry) {
+        const int at = entry.description.indexOf(QStringLiteral("SERIAL-"));
+        if (at < 0)
+            return 0;
+        const int idx = QStringLiteral("ABCD").indexOf(entry.description.at(at + 7).toUpper());
+        return idx < 0 ? 0 : idx + 1;
+    };
+
+    // 板型给了绝对 COM 号，且这个口确实是调试桥接口时，优先用它。
+    if (!board.loginSerial.isEmpty()) {
+        for (const SerialConsole::SerialPortEntry& entry : m_serialPorts) {
+            if (entry.portName.compare(board.loginSerial, Qt::CaseInsensitive) == 0
+                && entry.looksLikeDebugUart())
+                return entry.portName;
+        }
+    }
+    if (board.loginSerialIndex <= 0)
+        return QString();
+
+    // 按同一桥接芯片（VID/PID）分组：登录口是这块芯片的第 N 路。
+    QMap<QString, QVector<SerialConsole::SerialPortEntry>> groups;
+    for (const SerialConsole::SerialPortEntry& entry : m_serialPorts) {
+        const QString key = QStringLiteral("%1:%2").arg(entry.vendorId).arg(entry.productId);
+        groups[key].push_back(entry);
+    }
+
+    // 调试桥接口通常是多路的：优先端口数最多、且像调试口的那一组。
+    QVector<SerialConsole::SerialPortEntry> best;
+    for (auto it = groups.constBegin(); it != groups.constEnd(); ++it) {
+        QVector<SerialConsole::SerialPortEntry> group = it.value();
+        if (group.size() < board.loginSerialIndex)
+            continue;
+        bool debugLike = false;
+        for (const SerialConsole::SerialPortEntry& entry : group)
+            debugLike |= entry.looksLikeDebugUart();
+        if (!debugLike)
+            continue;
+        if (best.isEmpty() || group.size() > best.size())
+            best = group;
+    }
+    if (best.isEmpty())
+        return QString();
+
+    // 组内有通道字母（CH34x/CH9114 等）就按字母取第 N 路；没有（FTDI 等）退回按 COM 号排。
+    for (const SerialConsole::SerialPortEntry& entry : best) {
+        if (channelIndex(entry) == board.loginSerialIndex)
+            return entry.portName;
+    }
+    std::sort(best.begin(), best.end(),
+              [&comNumber](const SerialConsole::SerialPortEntry& a,
+                            const SerialConsole::SerialPortEntry& b) {
+                  return comNumber(a.portName) < comNumber(b.portName);
+              });
+    return best.size() >= board.loginSerialIndex
+        ? best.at(board.loginSerialIndex - 1).portName : QString();
+}
+
+// 自动选中并打开登录串口：板型定了、能定位到登录口、且串口没开时，
+// 用默认波特率打开。换电脑 / 换口后 COM 号会变，这里按桥接芯片通道自动选，省得手动挑。
+void MainWindow::autoOpenLoginPort()
+{
+    if (!m_serialPortBox || m_serial.isOpen())
+        return;
+    const QString port = loginPortByIndex(serialBoard());
+    if (port.isEmpty())
+        return;
+    const int at = m_serialPortBox->findData(port);
+    if (at < 0)
+        return;
+    m_serialPortBox->setCurrentIndex(at);
+    bool ok = false;
+    const int baud = m_serialBaudBox ? m_serialBaudBox->currentText().trimmed().toInt(&ok) : 0;
+    m_serial.open(port, ok && baud > 0 ? baud : 115200);
 }
 
 // 「打开串口」/「关闭串口」。
@@ -2216,6 +2434,10 @@ void MainWindow::onSerialReceived(const QString& text)
 
     // 从串口输出识别板子跑到哪一步：状态只前进（U-Boot → Linux 启动中 → 已进 Linux），
     // 免得后面的杂项输出把状态又退回去。重新打开串口时才重置。
+    // 累积串口文本：uuu 不回传板端命令输出，板子 mmc part 打出来的分区表只能从串口拿。
+    m_serialText += text;
+    if (m_serialText.size() > 32768)
+        m_serialText = m_serialText.right(32768);
     const SerialConsole::BoardState state = SerialConsole::detectBoardState(text);
     if (state != SerialConsole::BoardState::Unknown && state > m_serialBoardState)
         m_serialBoardState = state;
@@ -2256,50 +2478,13 @@ void MainWindow::exportSerial()
     out.write(m_serialView->toPlainText().toUtf8());
 }
 
-// 串口页的提示：板型默认调试口 + 为什么要用串口。
+// 串口页提示：端口已可自动选择，这里不再展示板型/拨码说明。
 void MainWindow::updateSerialHint()
 {
     if (!m_serialHint)
         return;
-    QStringList lines;
-
-    const BoardProfile board = serialBoard();
-    lines << QStringLiteral("串口调试 USB：%1").arg(
-        board.debugUart.isEmpty()
-            ? QStringLiteral("配置里还没填（见 docs/NXP板卡资料.md）") : board.debugUart);
-    // 登录串口：本机枚举到的 Linux 登录口，选它才能看到启动日志与登录界面。
-    if (!board.loginSerial.isEmpty())
-        lines << QStringLiteral("登录串口：%1（选它看启动、登录 Linux）").arg(board.loginSerial);
-
-    // 拨码与串口的关系：拨到启动介质才会打启动日志，拨到串行下载不打。
-    QStringList boot;
-    if (!board.switchSd.isEmpty())
-        boot << QStringLiteral("SD %1").arg(compactSwitch(board.switchSd));
-    if (!board.switchEmmc.isEmpty())
-        boot << QStringLiteral("eMMC %1").arg(compactSwitch(board.switchEmmc));
-    QString dipText;
-    if (!boot.isEmpty())
-        dipText = QStringLiteral("看启动日志拨 %1").arg(boot.join(QStringLiteral(" / ")));
-    if (!board.switchDownload.isEmpty()) {
-        if (!dipText.isEmpty())
-            dipText += QStringLiteral("；");
-        dipText += QStringLiteral("串行下载 %1 不打启动日志")
-                       .arg(compactSwitch(board.switchDownload));
-    }
-    const QString orderNote = dipOrderNote(board);
-    if (!orderNote.isEmpty() && !dipText.isEmpty())
-        dipText += QStringLiteral("（%1）").arg(orderNote);
-    lines << QStringLiteral("串口调试拨码：%1").arg(
-        dipText.isEmpty()
-            ? QStringLiteral("配置里还没填（见 docs/NXP板卡资料.md）")
-            : dipText);
-
-    // 串口没输出多半是拨码问题：给一个能跳到「功能说明」的入口。
-    QString html;
-    for (const QString& line : lines)
-        html += line.toHtmlEscaped() + QStringLiteral("<br>");
-    html += QStringLiteral("<a href=\"#guide\">串口没输出？点这里看说明</a>");
-    m_serialHint->setText(html);
+    m_serialHint->clear();
+    m_serialHint->setVisible(false);
 }
 
 // 板子状态：从串口输出识别，显示在串口页（进了 U-Boot / Linux / 登录界面）。
@@ -2398,6 +2583,9 @@ void MainWindow::onSerialBoardChanged(int index)
     // 板型变了，端口列表的「（登录串口）」标注也要跟着变。
     refreshSerialPorts();
     updateSerialHint();
+    // 串口调试区开着就重新自动选中并打开登录串口（换板子也能自动选对）。
+    if (m_serialDiagnostic.panel && m_serialDiagnostic.panel->isVisible())
+        autoOpenLoginPort();
 }
 
 // 「脚本」下拉：选中内置脚本名，或「自定义脚本文件…」选一个 .lst。
@@ -2490,7 +2678,8 @@ QString MainWindow::fatDeviceVar() const
     return currentMedia() == QLatin1String("emmc") ? QStringLiteral("emmc_dev") : QStringLiteral("sd_dev");
 }
 
-// 刷新 FAT 分区列表：主机侧解析所选 wic 镜像；板子在 Fastboot 时再用 mmc part 覆盖。
+// 刷新 FAT 分区列表：优先用调试串口里板子 mmc part 打出来的分区表（uuu 不回传板端文本）；
+// 没有就跑一次 list_parts，再回退到主机侧解析的 wic。
 void MainWindow::refreshFatPartitions()
 {
     const QString media = currentMedia();
@@ -2499,8 +2688,24 @@ void MainWindow::refreshFatPartitions()
             "当前介质不支持 FAT 分区文件写入（仅 SD / eMMC）。"));
         return;
     }
+    const QVector<FatPartition> fromSerial = OutputParser::parseMmcParts(serialPartitionText());
+    if (!fromSerial.isEmpty()) {
+        m_partsKey = fatPartsKey();
+        m_tasks.setBoardPartitions(fromSerial, media);
+        return;
+    }
     m_partsKey = fatPartsKey();
     m_tasks.listFatPartitions(media);
+}
+
+// 串口里最后一段板子 mmc part 打出来的分区表；没有返回空。
+QString MainWindow::serialPartitionText() const
+{
+    const QString marker = QStringLiteral("Partition Map for MMC device");
+    const int at = m_serialText.lastIndexOf(marker, -1, Qt::CaseInsensitive);
+    if (at < 0)
+        return QString();
+    return m_serialText.mid(at);
 }
 
 // 分区列表的 key：设备 / 介质 / 镜像任一变化都重新读取。
@@ -2511,11 +2716,60 @@ QString MainWindow::fatPartsKey() const
     return usb + QLatin1Char('|') + currentMedia() + QLatin1Char('|') + m_linuxEdit->text();
 }
 
-// 写 FAT 分区文件：走 uuu 内置脚本 fat_write，要求板子在 Fastboot。
-void MainWindow::writeFat(const QString& path, const QString& partitionId)
+// 分区烧录（写 FAT 文件）：走 uuu 内置脚本 fat_write，要求板子在 Fastboot。
+void MainWindow::writeFat(const QString& path, const QString& partitionId, const QString& targetName)
 {
     m_utilityResult->clear();
-    m_tasks.writeFatFile(path, currentMedia(), partitionId, QFileInfo(path).fileName());
+    m_tasks.writeFatFile(path, currentMedia(), partitionId,
+                         targetName.isEmpty() ? QFileInfo(path).fileName() : targetName);
+}
+
+// 目标文件名：内核 → Image；设备树 → 板子 dtb；其他 → 本地文件名。
+QString MainWindow::fatTargetName()
+{
+    if (m_fatKernelBtn && m_fatKernelBtn->isChecked())
+        return QStringLiteral("Image");
+    if (m_fatDtbBtn && m_fatDtbBtn->isChecked()) {
+        const QString dtb = activeBoard().dtb;
+        return dtb.isEmpty() ? QStringLiteral("board.dtb") : dtb;
+    }
+    return m_fatLocalPath.isEmpty() ? QString() : QFileInfo(m_fatLocalPath).fileName();
+}
+
+// 「选择文件…」：只记录本地文件，不写。
+void MainWindow::onFatChooseFile()
+{
+    if (m_tasks.isFlashing() || m_tasks.isUtilityRunning())
+        return;
+    const QString media = currentMedia();
+    if (!mediaSupportsFat(media)) {
+        m_fatStatus->setText(QStringLiteral(
+            "当前介质不支持 FAT 分区文件写入（仅 SD / eMMC）。"));
+        return;
+    }
+    QString startDir = m_tasks.config().lastDir();
+    if (startDir.isEmpty())
+        startDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择要写入 FAT 分区的文件"), startDir);
+    if (path.isEmpty())
+        return;
+    m_fatLocalPath = path;
+    if (m_fatLocalLabel)
+        m_fatLocalLabel->setText(QFileInfo(path).fileName());
+    m_fatStatus->setText(QStringLiteral("已选择 %1。点「确认写入」写入目标分区。")
+                             .arg(QFileInfo(path).fileName()));
+    updateUi();
+}
+
+// 「确认写入」：把已选本地文件写入所选 FAT 分区。
+void MainWindow::onFatConfirm()
+{
+    if (m_fatLocalPath.isEmpty() || !QFileInfo::exists(m_fatLocalPath)) {
+        m_fatStatus->setText(QStringLiteral("请先点「选择文件…」选本地文件。"));
+        return;
+    }
+    onFatFileChosen(m_fatLocalPath);
 }
 
 void MainWindow::onFatFileChosen(const QString& path)
@@ -2531,39 +2785,23 @@ void MainWindow::onFatFileChosen(const QString& path)
     const QVector<DeviceInfo> devices = m_tasks.devices();
     if (devices.size() != 1 || !isFastbootDevice(devices.first())) {
         m_fatStatus->setText(QStringLiteral(
-            "写入 FAT 分区要求设备停在 Fastboot。整卡烧录结束且未断电时即处于该状态。"));
+            "写入 FAT 分区要求设备停在 Fastboot。"));
         return;
     }
-    if (!m_tasks.hasBoardTable(media) || m_fatPartBox->currentIndex() < 0) {
-        m_fatStatus->setText(QStringLiteral("请先读取板端分区并选择已识别的 FAT 分区，再选择文件。"));
+    if (!m_tasks.hasFatTable(media) || m_fatPartBox->currentIndex() < 0) {
+        m_fatStatus->setText(QStringLiteral("请先读取板卡分区并选择已识别的 FAT 分区。"));
         return;
     }
     const QString key = fatPartsKey();
     const QString partition = m_fatPartBox->currentData().toString();
-    const QString summary = QStringLiteral("USB %1 · %2 · %3\n写入或覆盖文件：%4")
-        .arg(devices.first().usbPath, mediaDisplayName(media), m_fatPartBox->currentText(), QFileInfo(path).fileName());
-    if (QMessageBox::question(this, QStringLiteral("确认 FAT 文件写入"), summary,
+    const QString target = fatTargetName();
+    const QString summary = QStringLiteral("USB %1 · %2 · %3\n写入或覆盖：%4 → %5")
+        .arg(devices.first().usbPath, mediaDisplayName(media), m_fatPartBox->currentText(),
+             QFileInfo(path).fileName(), target);
+    if (QMessageBox::question(this, QStringLiteral("确认写入 FAT 分区"), summary,
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes
-        && key == fatPartsKey() && m_tasks.hasBoardTable(media))
-        writeFat(path, partition);
-}
-
-void MainWindow::onFatWriteClicked()
-{
-    const QString media = currentMedia();
-    if (!mediaSupportsFat(media)) {
-        m_fatStatus->setText(QStringLiteral(
-            "当前介质不支持 FAT 分区文件写入（仅 SD / eMMC）。"));
-        return;
-    }
-    QString startDir = m_tasks.config().lastDir();
-    if (startDir.isEmpty())
-        startDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择要写入 FAT 分区的文件"), startDir);
-    if (path.isEmpty())
-        return;
-    onFatFileChosen(path);
+        && key == fatPartsKey() && m_tasks.hasFatTable(media))
+        writeFat(path, partition, target);
 }
 
 void MainWindow::onPartitionsChanged()
@@ -2587,8 +2825,10 @@ void MainWindow::onPartitionsChanged()
         m_fatStatus->setText(QStringLiteral("板端实读：%1 个 FAT 分区。选择分区和文件后确认写入。").arg(fat.size()));
     else if (live)
         m_fatStatus->setText(QStringLiteral("板端实读：未识别到 FAT 分区，不能写入。"));
+    else if (!fat.isEmpty())
+        m_fatStatus->setText(QStringLiteral("板端未返回分区表，使用镜像分区：%1 个 FAT 分区。").arg(fat.size()));
     else
-        m_fatStatus->setText(QStringLiteral("暂无板端实读结果；镜像分区仅供参考。%1").arg(m_tasks.partitionsError()));
+        m_fatStatus->setText(QStringLiteral("暂无分区表：%1").arg(m_tasks.partitionsError()));
     updateUi();
 }
 
@@ -3346,6 +3586,38 @@ void MainWindow::updateScriptBox()
     }
 }
 
+// 阶段条标题随目标介质走：换介质要立刻反映到「写入 X」。
+void MainWindow::updateStageTitles()
+{
+    if (m_stageTitles.size() != 4)
+        return;
+    m_stageTitles[2] = QStringLiteral("写入 %1").arg(mediaDisplayName(currentMedia()));
+    for (int i = 0; i < m_steps.size() && i < m_stageTitles.size(); ++i)
+        m_steps[i]->setText(m_stageTitles.at(i));
+}
+
+// 右列「烧录脚本」显示实际会跑的东西：自定义 .lst 显示内容，内置脚本显示 uuu 命令。
+QString MainWindow::jobScriptText(const QString& scriptName, const QString& media) const
+{
+    if (!m_customScriptPath.isEmpty()) {
+        QFile file(m_customScriptPath);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+            return QStringLiteral("无法读取脚本：%1")
+                .arg(QDir::toNativeSeparators(m_customScriptPath));
+        QString text = QString::fromUtf8(file.readAll());
+        constexpr int kMaxChars = 8000;
+        if (text.size() > kMaxChars)
+            text = text.left(kMaxChars) + QStringLiteral("\n…（已截断）");
+        return text;
+    }
+
+    // 内置脚本显示 uuu -bshow 的真实正文；没收录时回退到脚本名。
+    Q_UNUSED(media);
+    const QString name = scriptName.isEmpty() ? QStringLiteral("sd_all") : scriptName;
+    const QString text = ScriptBuilder::templateText(name);
+    return text.isEmpty() ? name : text;
+}
+
 void MainWindow::updateBoards()
 {
     const ChipConfig chip = activeChipConfig();
@@ -3375,8 +3647,17 @@ void MainWindow::updateBoards()
         m_mediaBox->clear();
         // 介质列表按板型取：板型自己列了介质就用它，否则用芯片级。
         const QString boardId = m_boardBox ? m_boardBox->currentData().toString() : QString();
-        for (const QString& media : chip.mediaForBoard(boardId))
-            m_mediaBox->addItem(mediaDisplayName(media), media);
+        const BoardProfile board = activeBoard();
+        for (const QString& media : chip.mediaForBoard(boardId)) {
+            // 目标介质后附上 uuu 实际写入的 mmc 设备号（b*.mmcSd / b*.mmcEmmc），
+            // 便于操作员核对 uuu 烧的是不是自己选的介质。
+            const QString mmc = media == QLatin1String("sd") ? board.mmcSd
+                : media == QLatin1String("emmc") ? board.mmcEmmc : QString();
+            const QString label = mmc.isEmpty()
+                ? mediaDisplayName(media)
+                : QStringLiteral("%1（mmc %2）").arg(mediaDisplayName(media), mmc);
+            m_mediaBox->addItem(label, media);
+        }
         int mediaIndex = m_mediaBox->findData(m_tasks.config().mediaId());
         if (mediaIndex < 0)
             mediaIndex = m_mediaBox->findData(chip.mediaDefault);
@@ -3384,12 +3665,7 @@ void MainWindow::updateBoards()
         m_tasks.config().setMediaId(m_mediaBox->currentData().toString());
     }
 
-    if (m_stageTitles.size() == 4) {
-        m_stageTitles[2] = QStringLiteral("写入 %1")
-            .arg(mediaDisplayName(m_tasks.config().mediaId()));
-        for (int i = 0; i < m_steps.size() && i < m_stageTitles.size(); ++i)
-            m_steps[i]->setText(m_stageTitles[i]);
-    }
+    updateStageTitles();
     updateSerialHint();
     updatePresetDipHint();
     updateSerialStateLabel();
@@ -3704,6 +3980,10 @@ void MainWindow::onUtility(const QString& title, bool ok, const QString& message
                 QStringLiteral("重启设备成功：uuu 输出 %1，板子会重新启动。")
                     .arg(message.isEmpty() ? QStringLiteral("Okay") : message));
         }
+    } else if (message == QStringLiteral("已取消。")) {
+        // 用户手动停掉（多半是卡在 Fastboot 等待）：中性提示，不当成失败。
+        m_utilityResult->setStyleSheet(QStringLiteral("color:#344054;font-weight:400;"));
+        m_utilityResult->setText(QStringLiteral("%1已取消。").arg(title));
     } else {
         m_utilityResult->setStyleSheet(QStringLiteral("color:#b42318;font-weight:400;"));
         m_utilityResult->setText(QStringLiteral("%1失败：%2")
@@ -3902,6 +4182,7 @@ void MainWindow::updateUi()
     const QString media = currentMedia();
 
     updateBoards();
+    updateStageTitles();
     updateSdInfo();
 
     // 设备指纹变化（换板 / 拔插 / 芯片不同）且无任务在跑 → 重置任务面板。
@@ -3923,7 +4204,7 @@ void MainWindow::updateUi()
     }
 
     m_detectBtn->setEnabled(!flashing && !detecting && !extracting);
-    m_cancelBtn->setEnabled(flashing || extracting);
+    m_cancelBtn->setEnabled(flashing || extracting || utilityRunning);
     m_bootEdit->setEnabled(!flashing && !extracting);
     m_linuxEdit->setEnabled(!flashing && !extracting);
     m_bootBrowse->setEnabled(!flashing && !extracting);
@@ -3941,10 +4222,6 @@ void MainWindow::updateUi()
         m_importBtn->setEnabled(!flashing && !extracting);
     if (m_exportBtn)
         m_exportBtn->setEnabled(!flashing && !extracting);
-    m_zipBtn->setEnabled(!flashing && !detecting && !extracting);
-    m_zipBtn->setText(extracting ? QStringLiteral("正在解包…")
-                                 : QStringLiteral("选择镜像包…"));
-
     const auto markMissing = [](QLabel* label, const QString& path) {
         if (!path.isEmpty() && !QFileInfo::exists(path))
             label->setText(QStringLiteral("文件不存在"));
@@ -3985,7 +4262,7 @@ void MainWindow::updateUi()
         m_versionHint->setText(QStringLiteral("文件已就绪。"));
     } else {
         m_versionHint->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
-        m_versionHint->setText(QStringLiteral("未选择镜像。使用「选择镜像包…」。"));
+        m_versionHint->setText(QStringLiteral("未选择镜像。"));
     }
 
     QVector<DeviceInfo> ready;
@@ -4007,6 +4284,20 @@ void MainWindow::updateUi()
     QString chip = QStringLiteral("—");
     QString protocol = QStringLiteral("—");
     QString usb = QStringLiteral("—");
+
+    // 板子当前协议（SDPS / SDP / FB …）：读取分区、读回校验都要求 FB，
+    // 不显示出来的话用户不知道板子其实不在 Fastboot。
+    if (!ready.isEmpty()) {
+        protocol = ready.first().protocol;
+        usb = ready.first().usbPath;
+    } else if (!devices.isEmpty()) {
+        protocol = devices.first().protocol;
+        usb = devices.first().usbPath;
+    }
+    if (protocol.isEmpty())
+        protocol = QStringLiteral("—");
+    if (usb.isEmpty())
+        usb = QStringLiteral("—");
     QString hint;
     QString banner = QStringLiteral("未连接");
     QString bannerBg = QStringLiteral("#eef2f6");
@@ -4077,24 +4368,37 @@ void MainWindow::updateUi()
         bannerFg = QStringLiteral("#b42318");
         dot = QStringLiteral("#f04438");
     } else if (ready.isEmpty()) {
-        banner = flashErrorText(FlashError::WrongDevice);
-        QStringList rows;
-        for (const DeviceInfo& device : devices)
-            rows << device.raw;
-        rows << flashErrorText(FlashError::WrongDevice);
         const DeviceInfo& device = devices.first();
-        if (isSerialDownload(device.protocol) && !m_tasks.config().hasChip(device.chip))
-            rows << QStringLiteral("uuu 检测到芯片 %1，没有对应的配置文件。").arg(device.chip);
-        else
-            rows << QStringLiteral("uuu 检测到：协议 %1，芯片 %2；烧录要求：协议 SDPS 或 SDP，且芯片已有配置。")
-                        .arg(device.protocol.isEmpty() ? QStringLiteral("（空）") : device.protocol,
-                             device.chip.isEmpty() ? QStringLiteral("未识别") : device.chip);
-        if (device.protocol.compare(QStringLiteral("FB"), Qt::CaseInsensitive) == 0)
-            rows << QStringLiteral("修复意见：断电后保持拨码并重新上电，回到串行下载后执行「检测设备」。");
-        hint = rows.join(QLatin1Char('\n'));
-        bannerBg = QStringLiteral("#fef3f2");
-        bannerFg = QStringLiteral("#b42318");
-        dot = QStringLiteral("#f04438");
+        if (device.protocol.compare(QStringLiteral("FB"), Qt::CaseInsensitive) == 0) {
+            // 板子在 Fastboot：读取分区、分区烧录都可用，只有整卡烧录才要串行下载。
+            banner = QStringLiteral("板子在 Fastboot");
+            QStringList rows;
+            for (const DeviceInfo& item : devices)
+                rows << item.raw;
+            rows << QStringLiteral("Fastboot 下可「读取分区」、分区烧录（写 FAT 文件）。");
+            rows << QStringLiteral("整卡烧录需要串行下载（SDPS/SDP）："
+                                   "断电后保持串行下载拨码并重新上电，再执行「检测设备」。");
+            hint = rows.join(QLatin1Char('\n'));
+            bannerBg = QStringLiteral("#eff8ff");
+            bannerFg = QStringLiteral("#175cd3");
+            dot = QStringLiteral("#2e90fa");
+        } else {
+            banner = flashErrorText(FlashError::WrongDevice);
+            QStringList rows;
+            for (const DeviceInfo& item : devices)
+                rows << item.raw;
+            rows << flashErrorText(FlashError::WrongDevice);
+            if (isSerialDownload(device.protocol) && !m_tasks.config().hasChip(device.chip))
+                rows << QStringLiteral("uuu 检测到芯片 %1，没有对应的配置文件。").arg(device.chip);
+            else
+                rows << QStringLiteral("uuu 检测到：协议 %1，芯片 %2；烧录要求：协议 SDPS 或 SDP，且芯片已有配置。")
+                            .arg(device.protocol.isEmpty() ? QStringLiteral("（空）") : device.protocol,
+                                 device.chip.isEmpty() ? QStringLiteral("未识别") : device.chip);
+            hint = rows.join(QLatin1Char('\n'));
+            bannerBg = QStringLiteral("#fef3f2");
+            bannerFg = QStringLiteral("#b42318");
+            dot = QStringLiteral("#f04438");
+        }
     } else {
         banner = ready.size() == 1
             ? QStringLiteral("已连接可烧录")
@@ -4152,6 +4456,17 @@ void MainWindow::updateUi()
         hint = hint.isEmpty() ? configError : hint + QLatin1Char('\n') + configError;
     }
 
+    // 读回校验 / 写 FAT 都要求板子停在 Fastboot：没有 Fastboot 设备时灰显并提示，
+    // 否则 uuu 会停在「Wait for Known USB Device」或等待回复，表现为卡死。
+    if (!fbDevice && !flashing && !extracting && !utilityRunning
+        && (mediaSupportsFat(media) || mediaSupportsCrcVerify(media))) {
+        QString fbHint = QStringLiteral("读取分区 / 读回校验都需要板子停在 Fastboot");
+        if (!protocol.isEmpty() && protocol != QStringLiteral("—"))
+            fbHint += QStringLiteral("（当前协议：%1）").arg(protocol);
+        fbHint += QStringLiteral("：先在串口确认出现 Fastboot: Normal，再点对应按钮。");
+        hint = hint.isEmpty() ? fbHint : hint + QLatin1Char('\n') + fbHint;
+    }
+
     m_chip->setText(chip);
     m_protocol->setText(protocol);
     m_usb->setText(usb);
@@ -4169,14 +4484,23 @@ void MainWindow::updateUi()
     const QString where = mediaDisplayName(media);
     m_bootCheck->setText(QStringLiteral("已断电，从%1启动，串口能进入系统").arg(where));
     const ChipConfig chipCfg = activeChipConfig();
-    const QString scriptName = !m_customScriptPath.isEmpty()
-        ? QFileInfo(m_customScriptPath).fileName()
-        : (!m_scriptChoice.isEmpty() ? m_scriptChoice
-                                     : chipCfg.scripts.value(media, chipCfg.script));
+    const QString opName = currentOp();
+    const QString scriptName = opName == QStringLiteral("fat")
+        ? QStringLiteral("fat_write")
+        : (!m_customScriptPath.isEmpty()
+               ? QFileInfo(m_customScriptPath).fileName()
+               : (!m_scriptChoice.isEmpty()
+                      ? m_scriptChoice
+                      : chipCfg.scripts.value(media, chipCfg.script)));
+    const QString op = currentOp();
     QString kind = QStringLiteral("整卡烧录");
     QString detail = QStringLiteral("写入启动文件与系统镜像到%1，覆盖目标介质。").arg(where);
     QString button = QStringLiteral("开始整卡烧录");
-    if (!m_customScriptPath.isEmpty()) {
+    if (op == QStringLiteral("fat")) {
+        kind = QStringLiteral("分区烧录");
+        detail = QStringLiteral("写入文件到%1的 FAT 分区根目录。").arg(where);
+        button = QStringLiteral("开始分区烧录");
+    } else if (!m_customScriptPath.isEmpty()) {
         kind = QStringLiteral("自定义脚本");
         detail = QStringLiteral("执行 %1。").arg(scriptName);
         button = QStringLiteral("按脚本烧录");
@@ -4191,10 +4515,25 @@ void MainWindow::updateUi()
         ? QStringLiteral("脚本 %1，由目标介质确定。")
               .arg(scriptName.isEmpty() ? QStringLiteral("—") : scriptName)
         : QStringLiteral("自定义脚本 %1").arg(scriptName));
+    if (m_jobScriptView)
+        m_jobScriptView->setPlainText(jobScriptText(scriptName, media));
     m_startBtn->setText(button);
-    QString step = banner;
     if (utilityRunning)
-        step = m_tasks.utilityTitle() + QStringLiteral("进行中，请等待。");
+        m_progress->setValue(m_utilityPercent >= 0 ? m_utilityPercent : 0);
+    QString step = banner;
+    if (utilityRunning) {
+        step = m_tasks.utilityTitle() + QStringLiteral("进行中");
+        if (m_utilityPercent >= 0)
+            step += QStringLiteral(" %1%").arg(m_utilityPercent);
+        if (m_utilityClock.isValid())
+            step += QStringLiteral("，已等待 %1s").arg(m_utilityClock.elapsed() / 1000);
+        step += QStringLiteral("。");
+        // 读回校验长时间没有任何进度：多半是板子不在 Fastboot，uuu 会一直等，不会自己报错。
+        if (m_tasks.utilityTitle() == QStringLiteral("读回校验")
+            && m_utilityPercent < 0 && m_utilityClock.isValid()
+            && m_utilityClock.elapsed() > 15000)
+            step += QStringLiteral("\n读回校验没有进度：确认板子停在 Fastboot（串口出现 Fastboot: Normal）后再重试。");
+    }
     else if (extracting)
         step = QStringLiteral("正在解包。请勿关闭程序。");
     else if (toolMissing)
@@ -4223,7 +4562,7 @@ void MainWindow::updateUi()
     else if (m_versionMismatch)
         step = QStringLiteral("启动文件与系统镜像版本不一致。请重新选择镜像包。");
     else if (!filesOk)
-        step = QStringLiteral("步骤 2：选择镜像包。");
+        step = QStringLiteral("步骤 2：选择启动文件与系统镜像。");
     else if (ready.size() > 1)
         step = QStringLiteral("步骤 3：%1 台设备将写入同一镜像。执行「%2」。").arg(ready.size()).arg(button);
     else
@@ -4235,13 +4574,25 @@ void MainWindow::updateUi()
                                 .arg(bannerBg, bannerFg));
     m_dot->setStyleSheet(QStringLiteral("background:%1;border-radius:5px;").arg(dot));
 
-    const bool deviceOk = !ready.isEmpty();
+    // 分区烧录在 Fastboot 上跑；整卡烧录在串行下载上跑。
+    const bool deviceOk = currentOp() == QStringLiteral("fat") ? fbDevice : !ready.isEmpty();
     m_startBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning && !toolMissing
                           && !configBad && deviceOk && filesOk && !m_versionMismatch);
+    if (m_enterBootloaderBtn) {
+        const bool bootloaderOk = QFileInfo::exists(m_bootEdit->text());
+        m_enterBootloaderBtn->setEnabled(!flashing && !detecting && !extracting
+                                         && !utilityRunning && bootloaderOk);
+        if (utilityRunning
+            && m_tasks.utilityTitle() == QStringLiteral("进入 Bootloader"))
+            m_enterBootloaderStatus->setText(QStringLiteral("正在进入 Bootloader…进入后可烧录分区。"));
+        else if (bootloaderOk)
+            m_enterBootloaderStatus->setText(QStringLiteral("拨码置于串行下载、上电后点左边：只进 Fastboot，不写存储。"));
+        else
+            m_enterBootloaderStatus->setText(QStringLiteral("先选启动文件（imx-boot-*）。"));
+    }
     const bool startIsNext = m_startBtn->isEnabled();
     m_startBtn->setObjectName(startIsNext ? QStringLiteral("startButton") : QString());
-    m_zipBtn->setObjectName(startIsNext ? QString() : QStringLiteral("startButton"));
-    for (QWidget* button : {static_cast<QWidget*>(m_startBtn), static_cast<QWidget*>(m_zipBtn)}) {
+    for (QWidget* button : {static_cast<QWidget*>(m_startBtn)}) {
         button->style()->unpolish(button);
         button->style()->polish(button);
     }
@@ -4249,7 +4600,7 @@ void MainWindow::updateUi()
     const QString verifyTarget = mediaVerifyUsesImage(media) ? m_linuxEdit->text()
                                                             : m_bootEdit->text();
     m_verifyBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
-                            && mediaSupportsCrcVerify(media)
+                            && mediaSupportsCrcVerify(media) && fbDevice
                             && QFileInfo::exists(verifyTarget));
     if (m_autoVerify)
         m_autoVerify->setEnabled(!flashing && !utilityRunning);
@@ -4281,8 +4632,7 @@ void MainWindow::updateUi()
             m_presetBox->setEnabled(!flashing && !extracting);
     }
     if (m_fatReadBtn) {
-        const bool fatOk = mediaSupportsFat(media);
-        if (!fatOk)
+        if (!mediaSupportsFat(media))
             m_fatStatus->setText(QStringLiteral("请选择 SD 或 eMMC 作为目标介质。"));
         else if (devices.isEmpty() && !detecting)
             m_fatStatus->setText(QStringLiteral("请连接板卡，拨到串行下载模式并检测设备。"));
@@ -4292,14 +4642,20 @@ void MainWindow::updateUi()
             m_fatStatus->setText(QStringLiteral(
                 "已检测到板卡。请先加载适配的 U-Boot，让板卡进入 Fastboot，然后读取分区。"));
         m_fatReadBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
-                                  && fbDevice);
-        m_fatWriteBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
-                                   && fbDevice && fatOk && m_tasks.hasBoardTable(media) && !m_tasks.fatPartitions().isEmpty());
-        m_fatDrop->setActive(fbDevice && fatOk && m_tasks.hasBoardTable(media) && !m_tasks.fatPartitions().isEmpty() && !flashing && !extracting && !utilityRunning);
+                                   && fbDevice);
+        m_fatChooseBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning);
+        m_fatConfirmBtn->setEnabled(!flashing && !detecting && !extracting && !utilityRunning
+                                    && fbDevice && m_tasks.hasFatTable(media)
+                                    && !m_fatLocalPath.isEmpty());
     }
+    if (m_fatDevice)
+        m_fatDevice->setText(fbDevice ? QStringLiteral("USB %1").arg(devices.first().usbPath)
+                                     : QStringLiteral("—"));
     if (m_fatMedia)
-        m_fatMedia->setText(QStringLiteral("目标介质：%1。")
-                                .arg(mediaDisplayName(media)));
+        m_fatMedia->setText(mediaDisplayName(media));
+    // 更新启动分区文件只在选中「分区烧录」时显示。
+    if (m_fatBox)
+        m_fatBox->setVisible(currentOp() == QStringLiteral("fat"));
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)

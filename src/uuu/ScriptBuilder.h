@@ -54,6 +54,9 @@ struct BuildOptions {
 // 某功能项当前是否启用（build() 与界面共用此判定，双保险）。
 bool isMediaEnabled(const QString& media);
 
+// 内置脚本正文（uuu -bshow <media> 的真实输出，保留 _flash.bin / _image 占位符）；未收录时返回空串。
+QString templateText(const QString& media);
+
 const FeatureItem* features(int* count);  // 静态数组，只读
 
 } // namespace ScriptBuilder

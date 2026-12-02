@@ -55,6 +55,19 @@ QString stripAnsi(QString text)
     return text;
 }
 
+// uuu 的逐段进度行：crc / write 打印 `\rN%`（非 TTY 下只剩 `N%`），也可能是带进度条的一行。
+// 命中返回 true 并把百分比写进 percent；普通输出行返回 false。
+bool utilityPercentLine(const QString& line, int* percent)
+{
+    static const QRegularExpression re(QStringLiteral("^\\D*(\\d{1,3})\\s*%\\D*$"));
+    const QRegularExpressionMatch match = re.match(line.trimmed());
+    if (!match.hasMatch())
+        return false;
+    if (percent)
+        *percent = qBound(0, match.captured(1).toInt(), 100);
+    return true;
+}
+
 // 把失败的那条命令映射成中文原因与建议；识别不了返回空。
 QString commandHint(const QString& command)
 {
@@ -200,6 +213,9 @@ void UUUAdapter::listDevices()
     m_proc->start();
 }
 
+// 打印实际命令用；定义在文件后面。
+static QString commandLineText(const QString& exe, const QStringList& args);
+
 // 读分区表：跑 uuu -b <脚本>，脚本里 FB: ucmd mmc dev / mmc part，输出交给 parseMmcParts 解析。
 void UUUAdapter::listPartitions(const QString& scriptPath, const QString& usb)
 {
@@ -215,9 +231,11 @@ void UUUAdapter::listPartitions(const QString& scriptPath, const QString& usb)
     m_buffer.clear();
     m_listText.clear();
     m_cancel = false;
+    const QStringList args{QStringLiteral("-m"), usb, QStringLiteral("-t"), QString::number(m_timeoutSeconds),
+                          QStringLiteral("-b"), scriptPath};
+    emit output(commandLineText(exe, args));
     m_proc->setProgram(exe);
-    m_proc->setArguments({QStringLiteral("-m"), usb, QStringLiteral("-t"), QString::number(m_timeoutSeconds),
-                          QStringLiteral("-b"), scriptPath});
+    m_proc->setArguments(args);
     m_proc->setWorkingDirectory(QDir::tempPath());
     m_proc->start();
 }
@@ -234,6 +252,16 @@ QStringList UUUAdapter::deviceFilterArgs(const DeviceInfo& device)
         args << QStringLiteral("-m") << device.usbPath;
     }
     return args;
+}
+
+// 把实际传给 uuu 的命令拼成一行，打到命令行输出里，方便核对。
+static QString commandLineText(const QString& exe, const QStringList& args)
+{
+    QStringList shown;
+    shown << QFileInfo(exe).fileName();
+    for (const QString& arg : args)
+        shown << (arg.contains(QLatin1Char(' ')) ? QStringLiteral("\"%1\"").arg(arg) : arg);
+    return QStringLiteral("实际命令：%1").arg(shown.join(QLatin1Char(' ')));
 }
 
 void UUUAdapter::start(const DeviceInfo& device, const FlashRequest& request)
@@ -272,6 +300,7 @@ void UUUAdapter::start(const DeviceInfo& device, const FlashRequest& request)
     if (!request.linuxImagePath.isEmpty())
         args << request.linuxImagePath;
 
+    emit output(commandLineText(exe, args));
     m_proc->setProgram(exe);
     m_proc->setArguments(args);
     // NAND/QSPI/SPI NAND 只烧 Bootloader，没有镜像文件，工作目录退回 Bootloader 所在目录。
@@ -317,6 +346,7 @@ void UUUAdapter::startScript(const QString& scriptPath, const QStringList& argum
     args << QStringLiteral("-b") << scriptPath;
     args << arguments;
 
+    emit output(commandLineText(exe, args));
     m_proc->setProgram(exe);
     m_proc->setArguments(args);
     m_proc->setWorkingDirectory(QFileInfo(scriptPath).absolutePath());
@@ -340,6 +370,8 @@ void UUUAdapter::runUtility(const QStringList& args, const QString& workingDir)
     m_timedOut = false;
     m_utilityError.clear();
     m_utilityLast.clear();
+    emit output(commandLineText(exe, args));
+    emit utilityProgress(0);
     m_proc->setProgram(exe);
     m_proc->setArguments(args);
     m_proc->setWorkingDirectory(workingDir.isEmpty() ? QDir::tempPath() : workingDir);
@@ -348,7 +380,9 @@ void UUUAdapter::runUtility(const QStringList& args, const QString& workingDir)
 
 void UUUAdapter::cancel()
 {
-    if (!isRunning() || m_mode != Mode::Flash)
+    // 烧录、解包、utility（读回校验 / 手动命令 / 重启）都能停；
+    // utility 卡在 Fastboot 等待时，用户只能靠这里强制结束 uuu。
+    if (!isRunning() || m_mode == Mode::Idle)
         return;
     m_cancel = true;
     m_stageTimer->stop();
@@ -411,6 +445,12 @@ void UUUAdapter::handleLine(const QString& line)
         return;
     }
     if (m_mode == Mode::Utility) {
+        // 逐段进度只更新进度条，不刷进日志，否则几百行百分比会淹没输出。
+        int percent = 0;
+        if (utilityPercentLine(line, &percent)) {
+            emit utilityProgress(percent);
+            return;
+        }
         emit output(line);
         if (line.startsWith(QStringLiteral("Error:"), Qt::CaseInsensitive))
             m_utilityError = line;
@@ -542,8 +582,9 @@ void UUUAdapter::onFinished(int exitCode, QProcess::ExitStatus status)
         const bool ok = !cancelled && status == QProcess::NormalExit && exitCode == 0
             && m_utilityError.isEmpty();
         // 失败时优先给 uuu 的 Error 行；没有就退回最后一行输出（如 `Fail (0.004s)`）。
-        const QString message = ok ? m_utilityLast
-                                  : (m_utilityError.isEmpty() ? m_utilityLast : m_utilityError);
+        const QString message = cancelled ? QStringLiteral("已取消。")
+                                         : (ok ? m_utilityLast
+                                               : (m_utilityError.isEmpty() ? m_utilityLast : m_utilityError));
         m_utilityError.clear();
         m_utilityLast.clear();
         emit utilityFinished(exitCode, ok, message);

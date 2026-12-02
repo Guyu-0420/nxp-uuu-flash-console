@@ -13,9 +13,12 @@ struct BoardProfile {
     QString bootloader;
     QString debugUart;    // 调试串口（b*.debugUart），如「J1401（DEBUG UART，四路：第3路=A55 核）」
     QString loginSerial;  // 登录串口（b*.loginSerial），如 COM7；本机枚举到的 Linux 登录口
+    int loginSerialIndex = 0;  // 登录串口的相对位置（b*.loginSerialIndex）：同一桥接芯片里第 N 路，换电脑也能选对
     QString switchDownload;  // 串行下载拨码（b*.switchDownload），烧录前拨到这档
     QString switchSd;        // SD 启动拨码（b*.switchSd），看启动日志拨到这档
     QString switchEmmc;      // eMMC 启动拨码（b*.switchEmmc）
+    QString mmcSd;           // SD 对应的 uuu mmc 设备号（b*.mmcSd），如 "1"；空 = 未知
+    QString mmcEmmc;         // eMMC 对应的 uuu mmc 设备号（b*.mmcEmmc）
     QString dtb;          // 本板默认设备树（b*.dtb），如「imx8mp-frdm.dtb」
     QStringList media;    // 可烧录介质（b*.media）= uuu 能写入的介质；空 = 用芯片级 media
     QStringList onboard;  // 板载存储（b*.onboard）= 硬件存在性，可能与 media 不同

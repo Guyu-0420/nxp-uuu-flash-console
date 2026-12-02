@@ -26,6 +26,7 @@
 #include <QCheckBox>
 #include <QFormLayout>
 #include <QTabWidget>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QVector>
 
@@ -53,6 +54,8 @@ private:
     void saveFiles();
     void detect();
     void startFlash();
+    // 进入 Bootloader：uuu -b spl，不写存储。
+    void enterBootloader();
     bool confirmMixedChips();
     void startVerify();
     void maybeAutoVerify();
@@ -72,6 +75,7 @@ private:
     void exportSerial();
     void updateSerialHint();
     void updateSerialStateLabel();
+    void autoOpenLoginPort();
     void updatePresetDipHint();
     void refreshSerialBoards();
     void onSerialBoardChanged(int index);
@@ -81,19 +85,26 @@ private:
     bool presetParamVisible(int index) const;
     void updatePresetParamVisibility();
     QString presetDir() const;
+    void onFatChooseFile();
+    void onFatConfirm();
     void onFatFileChosen(const QString& path);
-    void onFatWriteClicked();
     void refreshFatPartitions();
     void onPartitionsChanged();
-    void writeFat(const QString& path, const QString& partitionId);
+    QString fatTargetName();
+    QString serialPartitionText() const;
+    void writeFat(const QString& path, const QString& partitionId, const QString& targetName);
     void onScriptChanged(int index);
     void chooseCustomScript();
     void showScriptContents();
     void openScriptDoc();
     void updateScriptBox();
     QString currentMedia() const;
+    // 当前烧录方式：all（整卡烧录）/ fat（分区烧录，写 FAT 分区文件）。
+    QString currentOp() const;
     QString fatDeviceVar() const;
     QString fatPartsKey() const;
+    QString jobScriptText(const QString& scriptName, const QString& media) const;
+    QString loginPortByIndex(const BoardProfile& board) const;
     void chooseBootloader();
     void chooseLinux();
     void chooseUuu();
@@ -117,6 +128,7 @@ private:
     void applyLocalDir(const QString& dirPath);
     void runZipExtract(const QString& zipPath);
     void updateBoards();
+    void updateStageTitles();
     void onExtractFinished(bool ok, const QString& message);
     void about();
     void onTask(const TaskRecord& task);
@@ -171,21 +183,33 @@ private:
     QString m_scriptKey;
     QComboBox* m_fatPartBox = nullptr;
     QLabel* m_fatStatus = nullptr;
+    QLabel* m_fatDevice = nullptr;
     QLabel* m_fatMedia = nullptr;
     QPushButton* m_fatReadBtn = nullptr;
-    QPushButton* m_fatWriteBtn = nullptr;
-    DropZone* m_fatDrop = nullptr;
+    QPushButton* m_fatConfirmBtn = nullptr;
+    QToolButton* m_fatKernelBtn = nullptr;
+    QToolButton* m_fatDtbBtn = nullptr;
+    QToolButton* m_fatOtherBtn = nullptr;
+    QLabel* m_fatLocalLabel = nullptr;
+    QPushButton* m_fatChooseBtn = nullptr;
+    QString m_fatLocalPath;   // 本地文件（选好待写入）
+    // 步骤 1：进入 Bootloader（不写存储）。
+    QPushButton* m_enterBootloaderBtn = nullptr;
+    QLabel* m_enterBootloaderStatus = nullptr;
+    // 步骤 2：选择烧录方式（整卡 / Bootloader / FAT）。
+    QComboBox* m_opBox = nullptr;
+    QGroupBox* m_fatBox = nullptr;   // 更新启动分区文件（仅分区烧录时显示）
     void flashSelectedScript(const QString& path, const QString& media);
     QString m_partsKey;
     QString m_lastDeviceKey;  // 上次检测到的设备指纹；变化时重置任务面板
     QPushButton* m_importBtn = nullptr;
     QPushButton* m_exportBtn = nullptr;
-    QPushButton* m_zipBtn = nullptr;
     QLabel* m_versionHint = nullptr;
 
     QLabel* m_jobKind = nullptr;
     QLabel* m_jobDetail = nullptr;
     QLabel* m_jobScript = nullptr;
+    QPlainTextEdit* m_jobScriptView = nullptr;
     QPushButton* m_startBtn = nullptr;
     QPushButton* m_cancelBtn = nullptr;
     QVector<QLabel*> m_steps;
@@ -217,6 +241,9 @@ private:
     QPushButton* m_verifyBtn = nullptr;
     QPushButton* m_resetBtn = nullptr;
     QLabel* m_utilityResult = nullptr;
+    int m_utilityPercent = -1;        // utility 进度百分比（-1 = 未知）
+    QTimer* m_utilityTimer = nullptr;  // utility 运行时每秒刷新一次状态
+    QElapsedTimer m_utilityClock;      // utility 已运行时间
 
     QPlainTextEdit* m_log = nullptr;
     QTabWidget* m_tabs = nullptr;
@@ -236,6 +263,7 @@ private:
     QLabel* m_serialStatus = nullptr;
     QLabel* m_serialHint = nullptr;
     QLabel* m_serialStateLabel = nullptr;   // 板子状态（从串口输出识别）
+    QString m_serialText;   // 调试串口累积文本（滚动保留最后 32 KB），用于解析板端分区表
     SerialConsole::BoardState m_serialBoardState = SerialConsole::BoardState::Unknown;
     SerialConsole::BootMedium m_serialMedium = SerialConsole::BootMedium::Unknown;
     QPlainTextEdit* m_serialView = nullptr;

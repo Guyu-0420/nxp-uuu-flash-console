@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QTemporaryDir>
 
@@ -32,6 +33,7 @@ private slots:
     void spacePathInArgument_ok();
     void buildAndSave_versionFirstLine();
     void featureList_onlySdAllEnabled();
+    void templateText_realContent();
 };
 
 // sd_all：脚本保留占位符（路径走 -b 参数），参数顺序 = [bootloader, image]。
@@ -199,6 +201,28 @@ void ScriptBuilderTest::featureList_onlySdAllEnabled()
         }
     }
     QCOMPARE(enabledCount, 1);
+}
+
+// templateText 返回内置脚本的真实正文（uuu -bshow 输出，英文），不带中文注释。
+void ScriptBuilderTest::templateText_realContent()
+{
+    const QString sd = ScriptBuilder::templateText(QStringLiteral("sd_all"));
+    QVERIFY(sd.startsWith(QStringLiteral("uuu_version")));
+    QVERIFY(sd.contains(QStringLiteral("SDPS: boot")));
+    QVERIFY(sd.contains(QStringLiteral("FB: flash -raw2sparse all")));
+    QVERIFY(sd.contains(QStringLiteral("_image")));
+    QVERIFY(!sd.contains(QRegularExpression(QStringLiteral("[^\\x00-\\x7f]"))));
+
+    const QStringList names = {QStringLiteral("emmc"), QStringLiteral("emmc_all"),
+                              QStringLiteral("fat_write"), QStringLiteral("nand"),
+                              QStringLiteral("nvme_all"), QStringLiteral("qspi"),
+                              QStringLiteral("sd"), QStringLiteral("sd_all"),
+                              QStringLiteral("spi_nand"), QStringLiteral("spl")};
+    for (const QString& n : names)
+        QVERIFY2(ScriptBuilder::templateText(n).startsWith(QStringLiteral("uuu_version")),
+                 qPrintable(n));
+
+    QVERIFY(ScriptBuilder::templateText(QStringLiteral("no_such_script")).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(ScriptBuilderTest)

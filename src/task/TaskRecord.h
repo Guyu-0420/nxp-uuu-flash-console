@@ -67,6 +67,7 @@ struct FlashRequest {
 struct FatPartition {
     int device = -1;
     int number = 0;
+    quint64 sectors = 0; // 分区扇区数（镜像解析时填；板端实读为 0）
     QString type;     // DOS 分区类型码（如 "0c"）；GPT 或未知时为空
     QString name;     // 分区名 / 标签（有则填）
     bool fat = false; // 按类型码判定为 FAT
@@ -81,16 +82,50 @@ struct FatPartition {
         return QStringLiteral("%1:%2").arg(device).arg(number);
     }
 
+    // 分区大小：从扇区数算出 MiB / GiB；未知返回空。
+    QString sizeText() const
+    {
+        if (sectors == 0)
+            return QString();
+        const double mib = double(sectors) * 512.0 / 1024.0 / 1024.0;
+        if (mib >= 1024.0)
+            return QStringLiteral("%1 GiB").arg(QString::number(mib / 1024.0, 'f', 1));
+        return QStringLiteral("%1 MiB").arg(QString::number(mib, 'f', 0));
+    }
+
+    // 分区类型友好名：0c → FAT32 等。
+    QString typeLabel() const
+    {
+        const QString low = type.toLower();
+        if (low == QLatin1String("0b") || low == QLatin1String("0c")
+            || low == QLatin1String("1b") || low == QLatin1String("1c"))
+            return QStringLiteral("FAT32");
+        if (low == QLatin1String("06") || low == QLatin1String("0e")
+            || low == QLatin1String("16") || low == QLatin1String("1e"))
+            return QStringLiteral("FAT16");
+        if (low == QLatin1String("01") || low == QLatin1String("04")
+            || low == QLatin1String("11") || low == QLatin1String("14"))
+            return QStringLiteral("FAT12");
+        if (low == QLatin1String("efi"))
+            return QStringLiteral("FAT");
+        if (low == QLatin1String("83"))
+            return QStringLiteral("Linux");
+        return type;
+    }
+
     QString display() const
     {
-        QString text = id();
+        // 镜像分区（设备号未知）显示「分区 N」；大小、类型用「 · 」分隔。
+        QString text = device < 0 ? QStringLiteral("分区 %1").arg(number) : id();
         QStringList tags;
-        if (!type.isEmpty())
-            tags << type;
+        if (!sizeText().isEmpty())
+            tags << sizeText();
+        if (!typeLabel().isEmpty())
+            tags << typeLabel();
         if (!name.isEmpty())
             tags << name;
         if (!tags.isEmpty())
-            text += QStringLiteral("（%1）").arg(tags.join(QLatin1Char(' ')));
+            text += QStringLiteral(" · %1").arg(tags.join(QStringLiteral(" · ")));
         return text;
     }
 };

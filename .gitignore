@@ -14,3 +14,6 @@
 
 # 随程序打包的 uuu.exe（本机放入 third_party/uuu/，不入库）
 /third_party/uuu/
+
+# Office temp lock files
+~$*

@@ -84,6 +84,7 @@ TaskManager::TaskManager(QObject* parent)
         emit logLine(QString(), formatStamp() + line);
     });
     connect(&m_uuu, &UUUAdapter::utilityFinished, this, &TaskManager::onUtilityFinished);
+    connect(&m_uuu, &UUUAdapter::utilityProgress, this, &TaskManager::utilityProgress);
     connect(&m_uuu, &UUUAdapter::partitionsReady, this, &TaskManager::onPartitions);
     m_config.load();
     applyConfig();
@@ -295,6 +296,25 @@ void TaskManager::verifyCrc(const FlashRequest& request)
                       QFileInfo(image).absolutePath());
 }
 
+// 「进入 Bootloader」：uuu -b spl <启动文件>，只把 Bootloader 送进内存并进 Fastboot，不写存储。
+void TaskManager::enterBootloader(const FlashRequest& request)
+{
+    if (isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())
+        return;
+    const QString bootloader = QFileInfo(request.bootloaderPath).absoluteFilePath();
+    if (request.bootloaderPath.isEmpty() || !QFileInfo::exists(bootloader))
+        return;
+
+    m_utility = true;
+    m_utilityTitle = QStringLiteral("进入 Bootloader");
+    emit activityChanged();
+    emit logLine(QString(),
+                  QStringLiteral("进入 Bootloader：uuu -b spl %1").arg(bootloader));
+    m_uuu.runUtility({QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
+                       QStringLiteral("-b"), QStringLiteral("spl"), bootloader},
+                      QFileInfo(bootloader).absolutePath());
+}
+
 // 「查看脚本…」：把内置脚本正文打印到日志（uuu -bshow <名字>，不需要板子）。
 void TaskManager::showScript(const QString& name)
 {
@@ -321,22 +341,38 @@ void TaskManager::resetDevice()
                       QDir::tempPath());
 }
 
-// 手动发一条 U-Boot 命令：uuu -t <秒> FB: ucmd <命令>。设备须停在 Fastboot。
-// 自动烧录失败后可用它手动补救（如 env default -a / saveenv）。
+// 手动发一条命令：默认按 U-Boot 命令发（uuu -t <秒> FB: ucmd <命令>），设备须停在 Fastboot。
+// 但整条 uuu 命令（-lsusb / -dry …）和阶段命令（FB:/SDP:/SDPS:/SDPU:/SDPV:/FBK:）原样传给 uuu，
+// 否则 uuu 级调试（如 -lsusb）发不出去。
 void TaskManager::sendManualCommand(const QString& command)
 {
     if (isFlashing() || m_uuu.isRunning() || !m_uuu.executableFound())
         return;
-    const QString cmd = command.trimmed();
+    QString cmd = command.trimmed();
+    // 允许直接粘贴整条 uuu 命令，自动去掉前缀。
+    if (cmd.startsWith(QStringLiteral("uuu "), Qt::CaseInsensitive))
+        cmd = cmd.mid(4).trimmed();
+    if (cmd.startsWith(QStringLiteral("ucmd "), Qt::CaseInsensitive))
+        cmd = cmd.mid(5).trimmed();
     if (cmd.isEmpty())
         return;
+
+    // 阶段命令或 uuu 选项（- 开头）原样传；其余按 U-Boot 命令加 FB: ucmd。
+    const QString lower = cmd.toLower();
+    const bool uuuLevel = lower.startsWith(QLatin1Char('-'))
+        || lower.startsWith(QStringLiteral("fb:")) || lower.startsWith(QStringLiteral("sdp:"))
+        || lower.startsWith(QStringLiteral("sdps:")) || lower.startsWith(QStringLiteral("sdpu:"))
+        || lower.startsWith(QStringLiteral("sdpv:")) || lower.startsWith(QStringLiteral("fbk:"));
+    QStringList args{QStringLiteral("-t"), QString::number(m_config.timeoutSeconds())};
+    if (!uuuLevel)
+        args << QStringLiteral("FB:") << QStringLiteral("ucmd");
+    args += cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+
     m_utility = true;
     m_utilityTitle = QStringLiteral("手动命令");
     emit activityChanged();
-    emit logLine(QString(), QStringLiteral("手动命令：uuu FB: ucmd %1").arg(cmd));
-    QStringList args{QStringLiteral("-t"), QString::number(m_config.timeoutSeconds()),
-                    QStringLiteral("FB:"), QStringLiteral("ucmd")};
-    args += cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    emit logLine(QString(), QStringLiteral("手动命令：uuu %1")
+                                    .arg(args.mid(2).join(QLatin1Char(' '))));
     m_uuu.runUtility(args, QDir::tempPath());
 }
 
@@ -421,7 +457,7 @@ void TaskManager::writeFatFile(const QString& filePath, const QString& media,
     const QString key = media.isEmpty() ? QStringLiteral("sd") : media.toLower();
     const auto candidates = fatPartitions();
     const QString var = key == "emmc" ? QStringLiteral("emmc_dev") : QStringLiteral("sd_dev");
-    if (!hasBoardTable(key) || !mediaSupportsFat(key) || devicePartition.isEmpty()
+    if (!hasFatTable(key) || devicePartition.isEmpty()
         || std::none_of(candidates.begin(), candidates.end(), [&](const FatPartition& p) {
                return p.writeArg(var) == devicePartition;
            }))
@@ -570,6 +606,13 @@ void TaskManager::cancelAll()
         cancel(id);
 }
 
+void TaskManager::cancelUtility()
+{
+    if (!m_utility)
+        return;
+    m_uuu.cancel();
+}
+
 void TaskManager::setBootChecked(const QString& taskId, bool checked)
 {
     for (TaskRecord& task : m_history) {
@@ -671,6 +714,12 @@ QString TaskManager::partitionsError() const
     return m_partitionsError;
 }
 
+// 可用于 FAT 写入的分区表：优先板端实读，没有实读时用镜像解析结果。
+bool TaskManager::hasFatTable(const QString& media) const
+{
+    return mediaSupportsFat(media) && !fatPartitions().isEmpty();
+}
+
 bool TaskManager::isListingPartitions() const
 {
     return m_listingParts;
@@ -767,6 +816,28 @@ void TaskManager::onDevices(QVector<DeviceInfo> devices, QString error)
     emit activityChanged();
 }
 
+// 用调试串口里板子 mmc part 打出的分区表覆盖分区列表。
+// uuu 只回 Okay、不回传板端文本，所以板端分区表改从串口抓；这里记录是哪台设备/哪个介质读到的，
+// 供 hasBoardTable 判断分区是否仍对应当前设备。
+void TaskManager::setBoardPartitions(const QVector<FatPartition>& partitions, const QString& media)
+{
+    if (partitions.isEmpty())
+        return;
+    const QString key = media.isEmpty() ? QStringLiteral("sd") : media.toLower();
+    m_boardTable = true;
+    m_partitions = partitions;
+    m_partitionsError.clear();
+    m_partitionMedia = key;
+    m_partitionUsb.clear();
+    m_partitionSerial.clear();
+    if (m_devices.size() == 1) {
+        m_partitionUsb = m_devices.first().usbPath;
+        m_partitionSerial = m_devices.first().serial;
+    }
+    emit partitionsChanged(m_partitions);
+    emit activityChanged();
+}
+
 void TaskManager::onPartitions(QVector<FatPartition> partitions, QString error)
 {
     m_utility = false;
@@ -777,7 +848,11 @@ void TaskManager::onPartitions(QVector<FatPartition> partitions, QString error)
         m_partitions = partitions;
         m_partitionsError.clear();
     } else if (!error.isEmpty()) {
-        m_partitionsError = error;
+        // uuu 只回 Okay、不回板端 mmc part 文本，实读经常拿不到；
+        // 镜像已解析出分区表就沿用它，别当成硬失败。
+        m_partitionsError = m_partitions.isEmpty()
+            ? error
+            : QStringLiteral("板端未返回分区表，已改用镜像分区");
     }
     emit partitionsChanged(m_partitions);
     emit activityChanged();

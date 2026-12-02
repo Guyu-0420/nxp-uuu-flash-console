@@ -21,6 +21,8 @@ QVector<SerialConsole::SerialPortEntry> SerialConsole::availablePorts()
         SerialPortEntry entry;
         entry.portName = info.portName();
         entry.description = info.description().trimmed();
+        entry.vendorId = info.vendorIdentifier();
+        entry.productId = info.productIdentifier();
         if (!entry.portName.isEmpty())
             out.push_back(entry);
     }

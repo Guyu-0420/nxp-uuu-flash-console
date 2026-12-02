@@ -18,9 +18,13 @@ public:
     QStringList submit(const FlashRequest& request);
     QString submitError() const;
     void verifyCrc(const FlashRequest& request);
+    // 「进入 Bootloader」：uuu -b spl <启动文件>，只把 Bootloader 送进内存并进 Fastboot，不写存储。
+    void enterBootloader(const FlashRequest& request);
     void resetDevice();
     void showScript(const QString& name);
     void listFatPartitions(const QString& media);
+    // 直接用调试串口里板子 mmc part 打出的分区表覆盖分区列表（uuu 不回传板端文本）。
+    void setBoardPartitions(const QVector<FatPartition>& partitions, const QString& media);
     void writeFatFile(const QString& filePath, const QString& media,
                       const QString& devicePartition, const QString& targetName);
     // 定制脚本烧录：uuu -t <秒> -b <脚本路径> <参数...>。
@@ -32,6 +36,8 @@ public:
     void sendManualCommand(const QString& command);
     bool cancel(const QString& taskId);
     void cancelAll();
+    // 停止正在跑的 utility（读回校验 / 手动命令 / 重启）：uuu 卡在 Fastboot 等待时只能强制结束。
+    void cancelUtility();
     bool isFlashTarget(const DeviceInfo& device) const;
     // 脚本烧录可选设备：串行下载的已配置芯片，或已进入 Fastboot 的 NXP 板子
     // （脚本可从 Fastboot 继续）。uuu 自身的 gadget 等其它条目不算。
@@ -60,6 +66,7 @@ public:
     QString partitionsError() const;
     bool isListingPartitions() const;
     bool hasBoardTable(const QString& media) const;
+    bool hasFatTable(const QString& media) const;
     bool isQuitting() const;
 
 signals:
@@ -68,6 +75,7 @@ signals:
     void logLine(QString taskId, QString text);
     void activityChanged();
     void utilityFinished(QString title, bool ok, QString message);
+    void utilityProgress(int percent);
     void partitionsChanged(QVector<FatPartition> partitions);
 
 private:

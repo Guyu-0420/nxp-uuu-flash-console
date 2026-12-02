@@ -89,6 +89,7 @@ QVector<FatPartition> parseGpt(QFile& file, const QByteArray& header)
         FatPartition part;
         part.device = -1;
         part.number = int(i) + 1;
+        part.sectors = le64(entry, 40);
         part.fat = isEspGuid(type);
         part.type = part.fat ? QStringLiteral("efi") : QStringLiteral("gpt");
         part.name = utf16Name(entry.mid(56, 72));
@@ -108,6 +109,8 @@ QVector<FatPartition> parseMbr(const uchar* mbr)
         FatPartition part;
         part.device = -1;
         part.number = i + 1;
+        part.sectors = quint32(mbr[off + 12]) | (quint32(mbr[off + 13]) << 8)
+                       | (quint32(mbr[off + 14]) << 16) | (quint32(mbr[off + 15]) << 24);
         part.type = QStringLiteral("%1").arg(type, 2, 16, QLatin1Char('0'));
         part.fat = isFatTypeCode(type);
         parts.push_back(part);

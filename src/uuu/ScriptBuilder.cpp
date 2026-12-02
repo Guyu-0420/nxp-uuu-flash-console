@@ -36,35 +36,73 @@ const FeatureItem kFeatures[] = {
 // 首行必须是 uuu_version（真机验证：否则 uuu 不认脚本）。
 const char* kTemplate(const QString& media)
 {
-    if (media == QLatin1String("sd_all"))
-        return R"__(uuu_version 1.4.149
-# 功能项 = 烧录整盘系统到 SD 卡
-SDPS: boot -scanterm -f _flash.bin -scanlimited 0x800000
-SDP: boot -f _flash.bin -scanlimited 0x800000
+    if (media == QLatin1String("emmc"))
+        return R"__(uuu_version 1.2.39
+
+# @_flash.bin            | bootloader
+# @_image   [_flash.bin] | image burn to emmc, default is the same as bootloader
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
+SDP: boot -f _flash.bin
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM
+SDPS: boot -f _flash.bin
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
 SDPU: delay 1000
-SDPU: write -f _flash.bin -offset 0x57c00 -scanlimited 0x800000
-SDPU: jump -scanlimited 0x800000
+SDPU: write -f _flash.bin -offset 0x57c00
+SDPU: jump
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
 SDPV: delay 1000
-SDPV: write -f _flash.bin -skipspl -scanterm -scanlimited 0x800000
-SDPV: jump -scanlimited 0x800000
+SDPV: write -f _flash.bin -skipspl
+SDPV: jump
+# }
+
 FB: ucmd setenv fastboot_dev mmc
-FB: ucmd setenv mmcdev ${sd_dev}
-FB: ucmd mmc dev ${sd_dev}
-FB: flash -raw2sparse all _image
-FB: flash -scanterm -scanlimited 0x800000 bootloader _flash.bin
-FB: done
-)__";
+FB: ucmd setenv mmcdev ${emmc_dev}
+FB: ucmd mmc dev ${emmc_dev}
+FB: flash bootloader _image
+FB: ucmd if env exists emmc_ack; then ; else setenv emmc_ack 0; fi;
+FB: ucmd mmc partconf ${emmc_dev} ${emmc_ack} 1 0
+FB: Done)__";
     if (media == QLatin1String("emmc_all"))
         return R"__(uuu_version 1.4.149
-# 功能项 = 烧录整盘系统到 eMMC
-SDPS: boot -scanterm -f _flash.bin -scanlimited 0x800000
+
+# @_flash.bin            | bootloader, which can extract from wic image
+# @_image   [_flash.bin] | wic image burn to emmc.
+
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
 SDP: boot -f _flash.bin -scanlimited 0x800000
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM
+SDPS: boot -scanterm -f _flash.bin -scanlimited 0x800000
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
 SDPU: delay 1000
-SDPU: write -f _flash.bin -offset 0x57c00 -scanlimited 0x800000
+SDPU: write -f _flash.bin -offset 0x57c00
 SDPU: jump -scanlimited 0x800000
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
 SDPV: delay 1000
 SDPV: write -f _flash.bin -skipspl -scanterm -scanlimited 0x800000
 SDPV: jump -scanlimited 0x800000
+# }
+
+
 FB: ucmd setenv fastboot_dev mmc
 FB: ucmd setenv mmcdev ${emmc_dev}
 FB: ucmd mmc dev ${emmc_dev}
@@ -72,51 +110,276 @@ FB: flash -raw2sparse all _image
 FB: flash -scanterm -scanlimited 0x800000 bootloader _flash.bin
 FB: ucmd if env exists emmc_ack; then ; else setenv emmc_ack 0; fi;
 FB: ucmd mmc partconf ${emmc_dev} ${emmc_ack} 1 0
-FB: done
-)__";
-    if (media == QLatin1String("sd"))
-        return R"__(uuu_version 1.2.39
-# 功能项 = 只写 Bootloader 到 SD 卡
-SDPS: boot -f _flash.bin
-SDP: boot -f _flash.bin
-SDPU: delay 1000
-SDPU: write -f _flash.bin -offset 0x57c00
-SDPU: jump
-SDPV: delay 1000
-SDPV: write -f _flash.bin -skipspl
-SDPV: jump
-FB: ucmd setenv fastboot_dev mmc
-FB: ucmd setenv mmcdev ${sd_dev}
-FB: ucmd mmc dev ${sd_dev}
-FB: flash bootloader _image
-FB: Done
-)__";
+FB: done)__";
     if (media == QLatin1String("fat_write"))
         return R"__(uuu_version 1.1.4
-# 功能项 = 传输文件到板子 FAT 分区
+
+# @_image                | image, which cp to fat partition
+# @_device		 | storage device, mmc\sata
+# @_partition		 | fat partition number, like 1:1
+# @_filename [_image]	 | file name in target fat partition, only support rootdir now
+
 FB: ucmd setenv fastboot_buffer ${loadaddr}
 FB: download -f _image
 FB: ucmd if test ! -n "$fastboot_bytes"; then setenv fastboot_bytes $filesize; else true; fi
 FB[-t 20000]: ucmd fatwrite _device _partition ${fastboot_buffer} _filename  ${fastboot_bytes}
-FB: done
-)__";
+FB: done)__";
+    if (media == QLatin1String("nand"))
+        return R"__(uuu_version 1.2.39
+
+# @_flash.bin            | bootloader
+# @_image   [_flash.bin] | image burn to nand, default is the same as bootloader
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
+SDP: boot -f _flash.bin
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM
+SDPS: boot -f _flash.bin
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
+SDPU: delay 1000
+SDPU: write -f _flash.bin -offset 0x57c00
+SDPU: jump
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
+SDPV: delay 1000
+SDPV: write -f _flash.bin -skipspl
+SDPV: jump
+# }
+
+FB: ucmd setenv fastboot_buffer ${loadaddr}
+FB: download -f _image
+FB: ucmd if test ! -n "$fastboot_bytes"; then setenv fastboot_bytes $filesize; else true; fi
+# Burn image to nandfit partition if needed
+FB: ucmd if env exists nandfit_part; then nand erase.part nandfit; nand write ${fastboot_buffer} nandfit ${fastboot_bytes}; else true; fi;
+FB: ucmd nandbcb init ${fastboot_buffer} nandboot ${fastboot_bytes}
+FB: Done)__";
+    if (media == QLatin1String("nvme_all"))
+        return R"__(uuu_version 1.4.149
+
+# @_flash.bin            | bootloader, which can extract from wic image
+# @_image   [_flash.bin] | wic image burn to emmc.
+
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
+SDP: boot -f _flash.bin -scanlimited 0x800000
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM
+SDPS: boot -scanterm -f _flash.bin -scanlimited 0x800000
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
+SDPU: delay 1000
+SDPU: write -f _flash.bin -offset 0x57c00
+SDPU: jump -scanlimited 0x800000
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
+SDPV: delay 1000
+SDPV: write -f _flash.bin -skipspl -scanterm -scanlimited 0x800000
+SDPV: jump -scanlimited 0x800000
+# }
+
+FB: ucmd pci
+FB: ucmd nvme scan
+FB: ucmd setenv fastboot_buffer ${loadaddr}
+FB: write -format "nvme write ${fastboot_buffer} @off @size"  -blksz 512 -f _image
+FB: done)__";
+    if (media == QLatin1String("qspi"))
+        return R"__(uuu_version 1.2.39
+
+# @_flexspi.bin            | bootloader
+# @_image   [_flexspi.bin] | image burn to flexspi, default is the same as bootloader
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
+SDP: boot -f _flexspi.bin
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM, skip QSPI header
+SDPS: boot -f _flexspi.bin -skipfhdr
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
+SDPU: delay 1000
+SDPU: write -f _flexspi.bin -offset 0x10000 -skipfhdr
+SDPU: jump
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
+SDPV: delay 1000
+SDPV: write -f _flexspi.bin -skipspl -skipfhdr
+SDPV: jump
+# }
+
+FB: ucmd setenv fastboot_buffer ${loadaddr}
+FB: download -f _image
+
+FB: ucmd if test ! -n "$fastboot_bytes"; then setenv fastboot_bytes $filesize; else true; fi
+
+# Check Image if include flexspi header
+FB: ucmd if qspihdr dump ${fastboot_buffer}; then setenv qspihdr_exist yes; else setenv qspihdr_exist no; fi;
+# Check Image size if larger than 16M, then use uboot command to write image
+FB: ucmd if itest ${fastboot_bytes} -gt 1000000; then setenv qspihdr_large yes; else setenv qspihdr_large no; fi;
+
+FB[-t 60000]: ucmd if test ${qspihdr_exist} = yes -a ${qspihdr_large} = no; then qspihdr init ${fastboot_buffer} ${fastboot_bytes} safe; else true; fi;
+
+#if uboot can't support qspihdr command, use uboot image to write qspi image, which require image include qspi flash header
+FB: ucmd if test ${qspihdr_exist} = no; then sf probe; else true; fi;
+FB[-t 40000]: ucmd if test ${qspihdr_exist} = no; then sf erase 0 +${fastboot_bytes}; else true; fi;
+FB[-t 20000]: ucmd if test ${qspihdr_exist} = no; then sf write ${fastboot_buffer} 0 ${fastboot_bytes}; else true; fi;
+# if Image is larger than 16M, use uboot command to write image
+FB: ucmd if test ${qspihdr_large} = yes; then sf probe; else true; fi;
+FB: write -f _image -format "if test ${qspihdr_large} = yes; then sf erase @off +@size; sf write ${fastboot_buffer} @off @size; else true; fi;" -blksz 1 -each 0x100000
+FB: done)__";
+    if (media == QLatin1String("sd"))
+        return R"__(uuu_version 1.2.39
+
+# @_flash.bin            | bootloader
+# @_image   [_flash.bin] | image burn to emmc, default is the same as bootloader
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
+SDP: boot -f _flash.bin
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM
+SDPS: boot -f _flash.bin
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
+SDPU: delay 1000
+SDPU: write -f _flash.bin -offset 0x57c00
+SDPU: jump
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
+SDPV: delay 1000
+SDPV: write -f _flash.bin -skipspl
+SDPV: jump
+# }
+
+FB: ucmd setenv fastboot_dev mmc
+FB: ucmd setenv mmcdev ${sd_dev}
+FB: ucmd mmc dev ${sd_dev}
+FB: flash bootloader _image
+FB: Done)__";
+    if (media == QLatin1String("sd_all"))
+        return R"__(uuu_version 1.4.149
+
+# @_flash.bin            | bootloader, which can extract from wic image
+# @_image   [_flash.bin] | wic image burn to emmc.
+
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
+SDP: boot -f _flash.bin -scanlimited 0x800000
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM
+SDPS: boot -scanterm -f _flash.bin -scanlimited 0x800000
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
+SDPU: delay 1000
+SDPU: write -f _flash.bin -offset 0x57c00 -scanlimited 0x800000
+SDPU: jump -scanlimited 0x800000
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
+SDPV: delay 1000
+SDPV: write -f _flash.bin -skipspl -scanterm -scanlimited 0x800000
+SDPV: jump -scanlimited 0x800000
+# }
+
+FB: ucmd setenv fastboot_dev mmc
+FB: ucmd setenv mmcdev ${sd_dev}
+FB: ucmd mmc dev ${sd_dev}
+FB: flash -raw2sparse all _image
+FB: flash -scanterm -scanlimited 0x800000 bootloader _flash.bin
+FB: done)__";
+    if (media == QLatin1String("spi_nand"))
+        return R"__(uuu_version 1.2.39
+
+# @_flexspi.bin            | bootloader
+# @_image   [_flexspi.bin] | image burn to fspinand, default is the same as bootloader
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
+SDP: boot -f _flexspi.bin
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM, skip QSPI header
+SDPS: boot -f _flexspi.bin -skipfhdr
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
+SDPU: delay 1000
+SDPU: write -f _flexspi.bin -offset 0x10000 -skipfhdr
+SDPU: jump
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
+SDPV: delay 1000
+SDPV: write -f _flexspi.bin -skipspl -skipfhdr
+SDPV: jump
+# }
+
+FB: ucmd setenv fastboot_buffer ${loadaddr}
+FB: download -f _image
+
+FB: ucmd if test ! -n "$fastboot_bytes"; then setenv fastboot_bytes $filesize; else true; fi
+
+FB[-t 60000]: ucmd fspinand init spi-nand0 ${fastboot_buffer} ${fastboot_bytes}
+
+FB: done)__";
     if (media == QLatin1String("spl"))
         return R"__(uuu_version 1.2.39
-# 功能项 = 启动 SPL + U-Boot（调试）
-SDPS[-t 10000]: boot -f _flash.bin
+
+# This command will be run when i.MX6/7 i.MX8MM, i.MX8MQ
 SDP: boot -f _flash.bin
+
+# This command will be run when ROM support stream mode
+# i.MX8QXP, i.MX8QM
+SDPS[-t 10000]: boot -f _flash.bin
+
+# These commands will be run when use SPL and will be skipped if no spl
+# SDPU will be deprecated. please use SDPV instead of SDPU
+# {
 SDPU: delay 1000
 SDPU: write -f _flash.bin -offset 0x57c00
 SDPU: jump
 SDPU: done
+# }
+
+# These commands will be run when use SPL and will be skipped if no spl
+# if (SPL support SDPV)
+# {
 SDPV: delay 1000
 SDPV: write -f _flash.bin -skipspl
 SDPV: jump
 SDPV: done
-)__";
+# })__";
     return nullptr;
 }
-
 // 需要 Bootloader 的功能项
 bool needsBootloader(const QString& media)
 {
@@ -234,6 +497,12 @@ bool isMediaEnabled(const QString& media)
             return items[i].enabled;
     }
     return false; // 未知项视为未启用
+}
+
+QString templateText(const QString& media)
+{
+    const char* tpl = kTemplate(media);
+    return tpl == nullptr ? QString() : QString::fromUtf8(tpl);
 }
 
 } // namespace ScriptBuilder

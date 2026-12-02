@@ -415,9 +415,12 @@ void AppConfig::loadChips()
             board.bootloader = settings.value(prefix + QStringLiteral("bootloader")).toString();
             board.debugUart = settings.value(prefix + QStringLiteral("debugUart")).toString();
             board.loginSerial = settings.value(prefix + QStringLiteral("loginSerial")).toString();
+            board.loginSerialIndex = settings.value(prefix + QStringLiteral("loginSerialIndex"), 0).toInt();
             board.switchDownload = settings.value(prefix + QStringLiteral("switchDownload")).toString();
             board.switchSd = settings.value(prefix + QStringLiteral("switchSd")).toString();
             board.switchEmmc = settings.value(prefix + QStringLiteral("switchEmmc")).toString();
+            board.mmcSd = settings.value(prefix + QStringLiteral("mmcSd")).toString();
+            board.mmcEmmc = settings.value(prefix + QStringLiteral("mmcEmmc")).toString();
             board.dtb = settings.value(prefix + QStringLiteral("dtb")).toString();
             // b*.media（可烧录，uuu 能写入）/ b*.onboard（板载，硬件存在性）：
             // 逗号分隔；留空则 media 回落芯片级、onboard 为空。

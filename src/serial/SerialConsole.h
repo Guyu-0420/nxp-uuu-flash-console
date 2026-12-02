@@ -20,6 +20,8 @@ public:
     struct SerialPortEntry {
         QString portName;
         QString description;
+        quint16 vendorId = 0;   // 桥接芯片的 VID/PID：同一芯片的几路串口用它分组
+        quint16 productId = 0;
 
         // 下拉里显示的名字：有描述就给「COM7 — 描述」，否则只给端口名。
         QString label() const

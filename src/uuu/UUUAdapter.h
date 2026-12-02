@@ -43,6 +43,8 @@ signals:
     void stageChanged(TaskStage stage, int percent);
     void finished(int exitCode, bool success, FlashError error);
     void utilityFinished(int exitCode, bool success, QString message);
+    // 读回校验等 utility 的逐段进度：uuu 的 crc / write 会打印 `N%`。
+    void utilityProgress(int percent);
 
 private:
     enum class Mode { Idle, List, ListParts, Flash, Utility };
