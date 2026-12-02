@@ -413,10 +413,10 @@ void MainWindow::buildUi()
     root->addLayout(header);
 
     m_banner = new QLabel(QStringLiteral("步骤 1：拨码置于串行下载，USB 接下载口，上电。"));
-    m_banner->setMinimumHeight(36);
+    m_banner->setMinimumHeight(28);
     m_banner->setWordWrap(true);
     m_banner->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
-    m_banner->setContentsMargins(12, 0, 12, 0);
+    m_banner->setContentsMargins(10, 2, 10, 2);
     root->addWidget(m_banner);
 
     auto deviceBox = new QGroupBox(QStringLiteral("设备"));
@@ -4699,10 +4699,15 @@ void MainWindow::updateUi()
         else
             step = QStringLiteral("第 5 步：核对目标分区，点击「确认写入」。");
     }
-    m_banner->setText(QStringLiteral("  ") + step);
+    m_banner->setText(step);
+    const bool isError = bannerFg == QLatin1String("#b42318");
+    const QString statusBackground = isError ? bannerBg : QStringLiteral("#f8fafc");
+    const QString statusForeground = isError ? bannerFg : QStringLiteral("#475467");
     m_banner->setStyleSheet(QStringLiteral(
-        "background:%1;color:%2;border-radius:6px;font-weight:600;font-size:13px;padding:8px;")
-                                .arg(bannerBg, bannerFg));
+        "background:%1;color:%2;border:1px solid %3;border-radius:5px;"
+        "font-weight:400;font-size:12px;")
+        .arg(statusBackground, statusForeground,
+             isError ? QStringLiteral("#fecdca") : QStringLiteral("#e4e7ec")));
     // 首页只是功能入口：先不显示顶部标签和步骤横幅，点「开始」进入功能页后再显示。
     if (m_homeTab) {
         const bool home = m_tabs->currentWidget() == m_homeTab;
