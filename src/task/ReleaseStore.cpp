@@ -2,7 +2,10 @@
 #include <QCryptographicHash>
 #include <QDirIterator>
 #include <QJsonDocument>
+#include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <memory>
 
@@ -125,5 +128,84 @@ QString transfer(const QString& source, const QString& root, QJsonObject meta, b
         return QStringLiteral("保存失败：版本已存在或目录不可写。");
     staging->setAutoRemove(false);
     return {};
+}
+
+QString defaultRoot()
+{
+    QSettings settings;
+    QString path = settings.value("release/share").toString().trimmed();
+    if (path.isEmpty()) {
+        path = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("share");
+        QDir().mkpath(path);
+        settings.setValue("release/share", path);
+        ensureSample(path);
+    }
+    return path;
+}
+
+QString defaultToken()
+{
+    QSettings settings;
+    QString token = settings.value("release/token").toString().trimmed();
+    if (token.isEmpty()) {
+        QByteArray bytes(32, 0);
+        for (auto& byte : bytes)
+            byte = char(QRandomGenerator::system()->generate() & 255);
+        token = QString::fromLatin1(bytes.toHex());
+        settings.setValue("release/token", token);
+    }
+    return token;
+}
+
+void ensureSample(const QString& root)
+{
+    QDir dir(root);
+    for (const QString& id : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (validId(id) && readManifest(QDir(dir.filePath(id))).value("id").toString() == id)
+            return;
+    }
+    if (!QDir().mkpath(root))
+        return;
+    const QString target = QDir(root).filePath("sample-release");
+    if (QFileInfo::exists(target))
+        return;
+    QTemporaryDir staging(QDir(root).filePath(".sample-XXXXXX"));
+    if (!staging.isValid())
+        return;
+    const QByteArray script =
+        "uuu_version 1.5.165\n"
+        "\n"
+        "# 内置示例：仅演示下载与校验流程，不执行实际烧录。\n"
+        "FB: ucmd mmc list\n"
+        "FB: done\n";
+    const QByteArray readme =
+        "这是一个内置示例版本，用来演示「获取烧录版本」和「API 下载」的完整流程。\n"
+        "它不会执行任何实际烧录；正式使用时请发布自己的版本。\n";
+    QJsonObject files;
+    auto write = [&](const QString& name, const QByteArray& data) {
+        QFile file(QDir(staging.path()).filePath(name));
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.flush())
+            return false;
+        files.insert(name, QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()));
+        return true;
+    };
+    if (!write(QStringLiteral("example.uuu"), script) || !write(QStringLiteral("README.txt"), readme))
+        return;
+    QJsonObject meta;
+    meta.insert("id", QStringLiteral("sample-release"));
+    meta.insert("board", QStringLiteral("示例"));
+    meta.insert("media", QStringLiteral("示例"));
+    meta.insert("entry", QStringLiteral("example.uuu"));
+    meta.insert("notes", QStringLiteral("内置示例，不执行实际烧录。"));
+    meta.insert("files", files);
+    QFile manifestFile(QDir(staging.path()).filePath(manifest));
+    const QByteArray json = QJsonDocument(meta).toJson();
+    if (!manifestFile.open(QIODevice::WriteOnly) || manifestFile.write(json) != json.size()
+        || !manifestFile.flush())
+        return;
+    manifestFile.close();
+    if (!QDir().rename(staging.path(), target))
+        return;
+    staging.setAutoRemove(false);
 }
 }

@@ -7,6 +7,8 @@
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -30,40 +32,66 @@ QWidget* createReleasePanel(TaskManager& tasks, QWidget* parent, std::function<R
     auto panel = new QWidget(parent);
     auto layout = new QVBoxLayout(panel);
     auto guide = new QLabel(QStringLiteral(
-        "中心机：在「定制脚本」选好参数后，可直接发布当前预设和文件。手动编辑脚本时，将调通的 .lst / .uuu "
-        "及全部依赖放在专用文件夹，脚本使用相对路径。"
-        "在 Windows 共享另一个目录作为版本库，给发布者写入权限、工位读取权限。选择版本库后点击发布。\n"
-        "工位：填写中心共享路径（例如 \\\\中心机\\FlashReleases），刷新列表，下载并校验版本。"
-        "断网后仍可选本地版本，检测 USB 并确认烧录。每台工位都需要本地 UUU 和 USB 驱动。\n"
-        "内网条件：两端能访问同一文件共享，Windows 防火墙允许专用网络的 SMB（TCP 445）。"
-        "可先用资源管理器验证访问权限。本机烧录 API 继续使用 127.0.0.1。"));
+        "中心机把调好的烧录配置发布成版本；工位从共享目录下载版本并烧录。两端需能访问同一文件共享。"));
     guide->setWordWrap(true);
+    guide->setStyleSheet(QStringLiteral("color:#475467;font-weight:400;"));
     layout->addWidget(guide);
-    auto root = new QLineEdit(QSettings().value("release/share").toString());
+    auto root = new QLineEdit(ReleaseStore::defaultRoot());
+    ReleaseStore::ensureSample(root->text());
     auto browse = new QPushButton(QStringLiteral("选择版本库目录"));
-    auto refresh = new QPushButton(QStringLiteral("刷新中心版本"));
-    auto publish = new QPushButton(QStringLiteral("发布脚本和整个配套文件夹…"));
-    auto publishPreset = new QPushButton(QStringLiteral("发布当前定制脚本和镜像…"));
+    auto refresh = new QPushButton(QStringLiteral("刷新版本列表"));
+    auto publish = new QPushButton(QStringLiteral("发布文件夹为版本…"));
+    auto publishPreset = new QPushButton(QStringLiteral("发布当前配置为版本…"));
     auto online = new QComboBox;
     auto offline = new QComboBox;
     auto fetch = new QPushButton(QStringLiteral("下载到本机并校验"));
     auto burn = new QPushButton(QStringLiteral("校验本地版本并选择 USB 烧录"));
+    auto localRefresh = new QPushButton(QStringLiteral("刷新本地版本"));
     auto status = new QLabel;
     status->setWordWrap(true);
-    auto form = new QFormLayout;
-    form->addRow(QStringLiteral("中心共享路径"), root);
-    form->addRow(browse, refresh);
-    form->addRow(QStringLiteral("中心机"), publishPreset);
-    form->addRow(QString(), publish);
-    form->addRow(QStringLiteral("中心版本"), online);
-    form->addRow(QString(), fetch);
-    form->addRow(QStringLiteral("本地版本"), offline);
-    form->addRow(QString(), burn);
     auto role = new QComboBox;
-    role->addItem(QStringLiteral("中心机：发布版本"));
-    role->addItem(QStringLiteral("工位：下载并烧录"));
-    layout->addWidget(role);
-    layout->addLayout(form);
+    role->addItem(QStringLiteral("中心机 · 发布版本"));
+    role->addItem(QStringLiteral("工位 · 下载并烧录"));
+
+    auto shareRow = new QHBoxLayout;
+    shareRow->setSpacing(8);
+    shareRow->addWidget(new QLabel(QStringLiteral("版本库目录")));
+    shareRow->addWidget(root, 1);
+    shareRow->addWidget(browse);
+    layout->addLayout(shareRow);
+
+    auto roleRow = new QHBoxLayout;
+    roleRow->setSpacing(8);
+    roleRow->addWidget(new QLabel(QStringLiteral("角色")));
+    roleRow->addWidget(role, 1);
+    layout->addLayout(roleRow);
+
+    auto centerBox = new QGroupBox(QStringLiteral("中心机 · 发布版本"));
+    auto centerRow = new QHBoxLayout(centerBox);
+    centerRow->setSpacing(8);
+    centerRow->addWidget(publishPreset);
+    centerRow->addWidget(publish);
+    centerRow->addStretch(1);
+
+    auto stationBox = new QGroupBox(QStringLiteral("工位 · 下载并烧录"));
+    auto stationForm = new QFormLayout(stationBox);
+    stationForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    stationForm->setHorizontalSpacing(12);
+    auto onlineRow = new QHBoxLayout;
+    onlineRow->setSpacing(8);
+    onlineRow->addWidget(online, 1);
+    onlineRow->addWidget(refresh);
+    stationForm->addRow(QStringLiteral("中心版本"), onlineRow);
+    stationForm->addRow(QString(), fetch);
+    auto offlineRow = new QHBoxLayout;
+    offlineRow->setSpacing(8);
+    offlineRow->addWidget(offline, 1);
+    offlineRow->addWidget(localRefresh);
+    stationForm->addRow(QStringLiteral("本地版本"), offlineRow);
+    stationForm->addRow(QString(), burn);
+
+    layout->addWidget(centerBox);
+    layout->addWidget(stationBox);
     layout->addWidget(status);
     layout->addStretch();
     const QString cache
@@ -87,22 +115,16 @@ QWidget* createReleasePanel(TaskManager& tasks, QWidget* parent, std::function<R
             }
         }
     };
+    ReleaseStore::ensureSample(cache);
     list(offline, cache);
-    auto localRefresh = new QPushButton(QStringLiteral("刷新本地版本"));
-    form->insertRow(form->rowCount() - 1, QString(), localRefresh);
     QObject::connect(localRefresh, &QPushButton::clicked, panel, [=] { list(offline, cache); });
     auto showRole = [=] {
         const bool center = role->currentIndex() == 0;
-        form->setRowVisible(publishPreset, center);
-        form->setRowVisible(publish, center);
-        form->setRowVisible(online, !center);
-        form->setRowVisible(fetch, !center);
-        form->setRowVisible(offline, !center);
-        form->setRowVisible(localRefresh, !center);
-        form->setRowVisible(burn, !center);
+        centerBox->setVisible(center);
+        stationBox->setVisible(!center);
         guide->setText(center
-            ? QStringLiteral("中心机：选择版本库目录，调试脚本后发布版本。")
-            : QStringLiteral("工位：填写共享路径并刷新版本，下载后选择本地版本和 USB 烧录。API 下载请打开「API 下载」页面。"));
+            ? QStringLiteral("中心机：选择版本库目录，把调好的配置发布成版本。")
+            : QStringLiteral("工位：填写共享路径并刷新版本列表，下载校验后选择本地版本烧录。"));
     };
     QObject::connect(role, &QComboBox::currentIndexChanged, panel, showRole);
     showRole();
@@ -114,6 +136,7 @@ QWidget* createReleasePanel(TaskManager& tasks, QWidget* parent, std::function<R
                                         : QStringLiteral("没有可见版本。请检查路径、权限或先发布版本。"));
     };
     QObject::connect(refresh, &QPushButton::clicked, panel, reload);
+    reload();
     QObject::connect(root, &QLineEdit::textChanged, online, &QComboBox::clear);
     QObject::connect(browse, &QPushButton::clicked, panel, [=] {
         const auto path = QFileDialog::getExistingDirectory(panel, QStringLiteral("中心共享目录"), root->text());

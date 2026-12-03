@@ -81,17 +81,19 @@ QWidget* createReleaseApiPanel(QWidget* parent)
     auto help = new QLabel(QStringLiteral("中心机发布版本后，在此启动下载服务。工位输入地址和令牌，下载后在「内网版本库」选择本地版本烧录。"));
     help->setWordWrap(true);
     layout->addWidget(help);
-    auto folder = new QLineEdit(QSettings().value("release/share").toString());
+    auto folder = new QLineEdit(ReleaseStore::defaultRoot());
+    ReleaseStore::ensureSample(folder->text());
     auto choose = new QPushButton(QStringLiteral("选择中心版本库"));
     auto port = new QLineEdit(QStringLiteral("8766"));
-    auto token = new QLineEdit;
+    auto token = new QLineEdit(ReleaseStore::defaultToken());
     token->setEchoMode(QLineEdit::PasswordEchoOnEdit);
     auto gen = new QPushButton(QStringLiteral("生成令牌"));
     auto start = new QPushButton(QStringLiteral("启动下载服务"));
     auto stop = new QPushButton(QStringLiteral("停止服务"));
     auto state = new QLabel(QStringLiteral("已停止"));
     state->setWordWrap(true);
-    auto remote = new QLineEdit(QStringLiteral("http://"));
+    auto remote = new QLineEdit(QSettings().value("release/remote", QStringLiteral("http://127.0.0.1:8766")).toString());
+    QObject::connect(remote, &QLineEdit::textChanged, panel, [](const QString& text) { QSettings().setValue("release/remote", text); });
     auto remoteToken = new QLineEdit;
     remoteToken->setEchoMode(QLineEdit::PasswordEchoOnEdit);
     auto connectButton = new QPushButton(QStringLiteral("连接并获取版本"));
@@ -124,6 +126,7 @@ QWidget* createReleaseApiPanel(QWidget* parent)
         const auto path = QFileDialog::getExistingDirectory(panel, QStringLiteral("选择中心版本库"), folder->text());
         if (!path.isEmpty()) { folder->setText(path); QSettings().setValue("release/share", path); }
     });
+    QObject::connect(token, &QLineEdit::textChanged, panel, [](const QString& text) { QSettings().setValue("release/token", text); });
     QObject::connect(copyToken, &QPushButton::clicked, panel, [=] { QGuiApplication::clipboard()->setText(token->text()); });
     QObject::connect(copyAddress, &QPushButton::clicked, panel, [=] {
         for (const auto& address : QNetworkInterface::allAddresses()) {

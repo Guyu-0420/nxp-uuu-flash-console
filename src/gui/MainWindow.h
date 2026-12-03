@@ -156,7 +156,8 @@ private:
     bool m_holdResult = false;
     bool m_wasFlashing = false;
 
-    QLabel* m_banner = nullptr;
+    QLabel* m_banner = nullptr;      // 顶部全局提示：仅用于 UUU 下载进度
+    QLabel* m_stepHint = nullptr;    // 「烧录任务」里的下一步提示
     QWidget* m_homeTab = nullptr;   // 首页：仅功能入口，不显示顶部步骤横幅
     QPushButton* m_backHomeBtn = nullptr;  // 功能页返回「功能选择」
     QLabel* m_dot = nullptr;
@@ -179,8 +180,6 @@ private:
     QPushButton* m_scriptShowBtn = nullptr;
     QComboBox* m_fatPartBox = nullptr;
     QLabel* m_fatStatus = nullptr;
-    QLabel* m_fatDevice = nullptr;
-    QLabel* m_fatMedia = nullptr;
     QPushButton* m_fatReadBtn = nullptr;
     QPushButton* m_fatConfirmBtn = nullptr;
     QToolButton* m_fatKernelBtn = nullptr;

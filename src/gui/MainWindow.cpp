@@ -416,11 +416,13 @@ void MainWindow::buildUi()
     header->addWidget(m_backHomeBtn, 0, Qt::AlignVCenter);
     root->addLayout(header);
 
-    m_banner = new QLabel(QStringLiteral("步骤 1：拨码置于串行下载，USB 接下载口，上电。"));
+    // 顶部只保留 UUU 下载进度；步骤提示放到「烧录任务」面板里。
+    m_banner = new QLabel;
     m_banner->setMinimumHeight(28);
     m_banner->setWordWrap(true);
     m_banner->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     m_banner->setContentsMargins(10, 2, 10, 2);
+    m_banner->setVisible(false);
     root->addWidget(m_banner);
 
     auto deviceBox = new QGroupBox(QStringLiteral("设备"));
@@ -571,12 +573,6 @@ void MainWindow::buildUi()
     auto fatLayout = new QVBoxLayout(m_fatBox);
     fatLayout->setSpacing(8);
 
-    auto fatHelp = new QLabel(QStringLiteral(
-        "操作顺序：连接板卡 → 准备板卡 → 选择文件和分区 → 确认写入"));
-    fatHelp->setStyleSheet(QStringLiteral("color:#175cd3;font-weight:600;"));
-    fatHelp->setWordWrap(true);
-    fatLayout->addWidget(fatHelp);
-
     m_fatStatus = new QLabel(QStringLiteral("请连接板卡并检测设备。"));
     m_fatStatus->setWordWrap(true);
     m_fatStatus->setStyleSheet(QStringLiteral("color:#667085;font-weight:400;"));
@@ -585,14 +581,6 @@ void MainWindow::buildUi()
     auto fatForm = new QFormLayout;
     fatForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     fatForm->setHorizontalSpacing(12);
-
-    m_fatDevice = new QLabel(QStringLiteral("—"));
-    m_fatDevice->setStyleSheet(QStringLiteral("color:#344054;font-weight:400;"));
-    fatForm->addRow(QStringLiteral("目标设备"), m_fatDevice);
-
-    m_fatMedia = new QLabel(QStringLiteral("—"));
-    m_fatMedia->setStyleSheet(QStringLiteral("color:#344054;font-weight:400;"));
-    fatForm->addRow(QStringLiteral("目标介质"), m_fatMedia);
 
     m_fatPartBox = new QComboBox;
     m_fatPartBox->setPlaceholderText(QStringLiteral("等待读取板端分区"));
@@ -657,6 +645,11 @@ void MainWindow::buildUi()
     auto taskBox = new QGroupBox(QStringLiteral("烧录任务"));
     taskBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     auto taskLayout = new QVBoxLayout(taskBox);
+
+    // 下一步提示：放在烧录任务面板里，与操作按钮在一起。
+    m_stepHint = new QLabel(QStringLiteral("步骤 1：拨码置于串行下载，USB 接下载口，上电。"));
+    m_stepHint->setWordWrap(true);
+    taskLayout->addWidget(m_stepHint);
 
     // 步骤 1：进入 Bootloader（前提：拨码置于串行下载、已选启动文件）。
     auto enterBootRow = new QHBoxLayout;
@@ -729,9 +722,10 @@ void MainWindow::buildUi()
     // 烧录进度放在三个烧录方式下面。
 
 
-    m_result = new QLabel(QStringLiteral("—"));
+    m_result = new QLabel;
     m_result->setWordWrap(true);
     m_result->setStyleSheet(QStringLiteral("font-weight:400;"));
+    m_result->setVisible(false);
 
 
     m_bootCheck = new QCheckBox(QStringLiteral("已断电，从介质启动，串口能进入系统"));
@@ -793,6 +787,7 @@ void MainWindow::buildUi()
         modeHeading->setText(partition ? QStringLiteral("分区文件更新") : QStringLiteral("整机烧录"));
         configForm->setRowVisible(linuxWrap, !partition);
         configForm->setRowVisible(m_autoVerify, !partition);
+        m_verifyBtn->setVisible(!partition);
         scriptToggle->setVisible(!partition);
         if (partition) scriptToggle->setChecked(false);
     };
@@ -821,11 +816,6 @@ void MainWindow::buildUi()
     footerLayout->setSpacing(4);
     footerLayout->addWidget(progressBox);
     footerLayout->addWidget(m_result);
-    auto outcome = new QLabel(QStringLiteral("写入：未开始    校验：未执行    重启验证：未执行"));
-    outcome->setObjectName(QStringLiteral("taskOutcome"));
-    outcome->setWordWrap(true);
-    outcome->setStyleSheet(QStringLiteral("color:#475467;"));
-    footerLayout->addWidget(outcome);
     footerLayout->addLayout(actions);
     flashLayout->addWidget(footer);
 
@@ -966,9 +956,9 @@ void MainWindow::buildUi()
     presetTabLayout->setContentsMargins(0, 8, 0, 0);
     presetTabLayout->setSpacing(10);
 
-    // 上下排：预设 + 参数在上，脚本预览在下（横向并排会留大片空白）。
+    // 左右排：预设 + 参数在左，脚本预览在右。
     auto presetCols = new QWidget;
-    auto presetLayout = new QVBoxLayout(presetCols);
+    auto presetLayout = new QHBoxLayout(presetCols);
     presetLayout->setContentsMargins(0, 0, 0, 0);
     presetLayout->setSpacing(10);
 
@@ -1028,7 +1018,7 @@ void MainWindow::buildUi()
     presetActions->addWidget(m_presetSaveBtn);
     presetActions->addWidget(m_presetImportBtn);
     presetLeftLayout->addLayout(presetActions);
-    presetLayout->addWidget(presetLeft);
+    presetLayout->addWidget(presetLeft, 1);
 
     auto previewBox = new QGroupBox(QStringLiteral("脚本预览"));
     previewBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -2808,8 +2798,6 @@ QString MainWindow::fatPartsKey() const
 // 分区烧录（写 FAT 文件）：走 uuu 内置脚本 fat_write，要求板子在 Fastboot。
 void MainWindow::writeFat(const QString& path, const QString& partitionId, const QString& targetName)
 {
-    if (auto outcome = findChild<QLabel*>(QStringLiteral("taskOutcome")))
-        outcome->setText(QStringLiteral("写入：进行中    校验：未执行    重启验证：未执行"));
     m_utilityResult->clear();
     m_tasks.writeFatFile(path, currentMedia(), partitionId,
                          targetName.isEmpty() ? QFileInfo(path).fileName() : targetName);
@@ -4030,6 +4018,7 @@ void MainWindow::onTask(const TaskRecord& task)
         m_task.message = QStringLiteral("成功 %1 台，失败 %2 台，取消 %3 台").arg(ok).arg(failed).arg(cancelled);
         updateStages(TaskStage::Finish, m_task.state);
         m_result->setText(m_task.message);
+        m_result->setVisible(true);
         m_bootCheck->setVisible(false);
         m_progress->setValue(100);
     } else {
@@ -4057,14 +4046,6 @@ void MainWindow::onLog(const QString& taskId, const QString& text)
 
 void MainWindow::onUtility(const QString& title, bool ok, const QString& message)
 {
-    if (auto outcome = findChild<QLabel*>(QStringLiteral("taskOutcome"))) {
-        if (title == QStringLiteral("写入 FAT 分区文件"))
-            outcome->setText(ok ? QStringLiteral("写入：完成    校验：未执行    重启验证：未执行")
-                                : QStringLiteral("写入：未完成    校验：未执行    重启验证：未执行"));
-        else if (title == QStringLiteral("读回校验"))
-            outcome->setText(ok ? QStringLiteral("读回校验：通过（范围见详细结果）    重启验证：未执行")
-                                : QStringLiteral("读回校验：未通过或已取消    重启验证：未执行"));
-    }
     if (ok) {
         m_utilityResult->setStyleSheet(QStringLiteral("color:#067647;font-weight:400;"));
         if (title == QStringLiteral("读回校验")) {
@@ -4079,7 +4060,7 @@ void MainWindow::onUtility(const QString& title, bool ok, const QString& message
                 QStringLiteral("命令已执行：uuu 输出 %1。")
                     .arg(message.isEmpty() ? QStringLiteral("Okay") : message));
         } else if (title == QStringLiteral("写入 FAT 分区文件")) {
-            m_utilityResult->setText(QStringLiteral("文件写入完成。读回校验：未执行；重启验证：未执行。"));
+            m_utilityResult->setText(QStringLiteral("文件写入完成。重启设备后确认是否生效。"));
         } else {
             m_utilityResult->setText(
                 QStringLiteral("重启设备成功：uuu 输出 %1，板子会重新启动。")
@@ -4155,7 +4136,8 @@ void MainWindow::resetTaskPanel()
     for (int i = 0; i < m_steps.size() && i < m_stageTitles.size(); ++i)
         paintStep(m_steps.at(i), m_stageTitles.at(i), QStringLiteral("pending"));
     m_progress->setValue(0);
-    m_result->setText(QStringLiteral("—"));
+    m_result->clear();
+    m_result->setVisible(false);
     m_bootCheck->setVisible(false);
     m_task = TaskRecord();
     m_holdResult = false;
@@ -4198,17 +4180,14 @@ void MainWindow::updateStages(TaskStage stage, TaskState state)
 void MainWindow::updateResult(const TaskRecord& task)
 {
     if (task.state == TaskState::Succeeded) {
-        if (auto outcome = findChild<QLabel*>(QStringLiteral("taskOutcome")))
-            outcome->setText(QStringLiteral("写入：完成    校验：待执行或进行中    重启验证：未执行"));
-        m_result->setText(QStringLiteral("写入完成（退出码 %1，耗时 %2）。校验和重启结果请查看下方提示。")
+        m_result->setText(QStringLiteral("写入完成（退出码 %1，耗时 %2）。")
                               .arg(task.exitCode)
                               .arg(durationText(task.startedAt, task.endedAt)));
+        m_result->setVisible(true);
         m_bootCheck->setVisible(true);
         const QSignalBlocker blocker(m_bootCheck);
         m_bootCheck->setChecked(task.bootChecked);
     } else if (task.state == TaskState::Failed) {
-        if (auto outcome = findChild<QLabel*>(QStringLiteral("taskOutcome")))
-            outcome->setText(QStringLiteral("写入：失败    校验：未确认    重启验证：未执行"));
         if (task.message.contains(QStringLiteral("失败步骤："))) {
             // 已带自动分析：直接展示「失败步骤 + 原因 + 建议」。
             m_result->setText(QStringLiteral("失败，退出码 %1\n%2")
@@ -4219,17 +4198,19 @@ void MainWindow::updateResult(const TaskRecord& task)
                 ? QStringLiteral("失败，退出码 %1，%2").arg(task.exitCode).arg(task.message)
                 : QStringLiteral("失败，退出码 %1，%2（%3）").arg(task.exitCode).arg(task.message, code));
         }
+        m_result->setVisible(true);
         m_bootCheck->setVisible(false);
     } else if (task.state == TaskState::Cancelled) {
         m_result->setText(QStringLiteral("已取消"));
+        m_result->setVisible(true);
         m_bootCheck->setVisible(false);
     } else if (task.state == TaskState::Running) {
-        if (auto outcome = findChild<QLabel*>(QStringLiteral("taskOutcome")))
-            outcome->setText(QStringLiteral("写入：进行中    校验：未执行    重启验证：未执行"));
         m_result->setText(task.message.isEmpty() ? QStringLiteral("烧录中") : task.message);
+        m_result->setVisible(true);
         m_bootCheck->setVisible(false);
     } else {
-        m_result->setText(QStringLiteral("—"));
+        m_result->clear();
+        m_result->setVisible(false);
         m_bootCheck->setVisible(false);
     }
 }
@@ -4667,23 +4648,18 @@ void MainWindow::updateUi()
         else
             step = QStringLiteral("第 5 步：核对目标分区，点击「确认写入」。");
     }
-    m_banner->setText(step);
-    const bool isError = bannerFg == QLatin1String("#b42318");
-    const QString statusBackground = isError ? bannerBg : QStringLiteral("#f8fafc");
-    const QString statusForeground = isError ? bannerFg : QStringLiteral("#475467");
-    m_banner->setStyleSheet(QStringLiteral(
-        "background:%1;color:%2;border:1px solid %3;border-radius:5px;"
-        "font-weight:400;font-size:12px;")
-        .arg(statusBackground, statusForeground,
-             isError ? QStringLiteral("#fecdca") : QStringLiteral("#e4e7ec")));
+    if (m_stepHint) {
+        const bool isError = bannerFg == QLatin1String("#b42318");
+        m_stepHint->setText(step);
+        m_stepHint->setStyleSheet(QStringLiteral("color:%1;font-weight:400;font-size:12px;")
+                                      .arg(isError ? bannerFg : QStringLiteral("#475467")));
+    }
     // 首页只是功能入口：先不显示顶部标签和步骤横幅，点「开始」进入功能页后再显示。
     if (m_homeTab) {
         const bool home = m_tabs->currentWidget() == m_homeTab;
-        const bool onFlashTab = m_tabs->currentWidget() == m_flashTab;
         m_tabs->tabBar()->setVisible(false);
-        // 步骤横幅只属于烧录页；活动任务与 UUU 下载进度除外。
-        m_banner->setVisible(onFlashTab || flashing || detecting || extracting || utilityRunning
-                             || m_downloadReply != nullptr);
+        // 顶部横幅只显示 UUU 下载进度；步骤提示在「烧录任务」面板里。
+        m_banner->setVisible(m_downloadReply != nullptr);
         if (m_backHomeBtn) m_backHomeBtn->setVisible(!home);
     }
     m_dot->setStyleSheet(QStringLiteral("background:%1;border-radius:5px;").arg(dot));
@@ -4766,11 +4742,6 @@ void MainWindow::updateUi()
                                     && fbDevice && m_tasks.hasFatTable(media)
                                     && !m_fatLocalPath.isEmpty());
     }
-    if (m_fatDevice)
-        m_fatDevice->setText(fbDevice ? QStringLiteral("USB %1").arg(devices.first().usbPath)
-                                     : QStringLiteral("—"));
-    if (m_fatMedia)
-        m_fatMedia->setText(mediaDisplayName(media));
     // 更新启动分区文件只在选中「分区烧录」时显示。
     if (m_fatBox)
         m_fatBox->setVisible(currentOp() == QStringLiteral("fat"));
