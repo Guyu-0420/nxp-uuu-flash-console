@@ -29,6 +29,7 @@ struct BoardProfile {
 // 每芯片配置，对应 <chip>-config.cfg。
 struct ChipConfig {
     QString name;
+    QString dirName;   // cfg 文件名去掉 -config.cfg（如 imx95），用于 assets/flash/<dir>/
     QString protocol;
     QString script;                       // 默认介质的 uuu 脚本（兼容旧用法，= scripts[mediaDefault]）
     QStringList media;                    // 本芯片可选的介质：sd/emmc/nand/qspi/spi_nand/nvme

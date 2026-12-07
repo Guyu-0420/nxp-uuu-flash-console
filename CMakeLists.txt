@@ -131,12 +131,29 @@ endif()
 install(TARGETS uuu-flash-console RUNTIME DESTINATION .)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config.ini" DESTINATION .)
 install(FILES ${UVS_USER_DOCS} DESTINATION docs)
+# 预置的启动分区文件（Image / DTB）随程序发布，供「更新启动分区文件」直接选用。
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/flash")
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/flash" DESTINATION assets)
+endif()
 if(UVS_CHIP_CFGS)
     install(FILES ${UVS_CHIP_CFGS} DESTINATION config)
 endif()
 if(UUU_EXE AND EXISTS "${UUU_EXE}")
     install(FILES "${UUU_EXE}" DESTINATION .)
 endif()
+
+# 无界面中心机：只依赖 Qt Core / Network，可在 Linux 上直接编译运行（无需 Widgets / OpenGL）。
+# 与带界面的「中心机分发」页共用同一套 ReleaseHttpServer / ReleaseStore。
+add_executable(uuu-release-server
+    src/server/main.cpp
+    src/api/ReleaseHttpServer.cpp
+    src/api/ReleaseHttpServer.h
+    src/task/ReleaseStore.cpp
+    src/task/ReleaseStore.h
+)
+target_include_directories(uuu-release-server PRIVATE src)
+target_link_libraries(uuu-release-server PRIVATE Qt6::Core Qt6::Network)
+install(TARGETS uuu-release-server RUNTIME DESTINATION .)
 
 if(MSVC)
     target_compile_options(uuu-flash-console PRIVATE /utf-8)
@@ -167,6 +184,7 @@ if(WIN32)
     endfunction()
 
     uvs_copy_runtime_dlls(uuu-flash-console)
+    uvs_copy_runtime_dlls(uuu-release-server)
 
     # Qt 的 DLL 与插件（platforms/qwindows.dll 等）用官方 windeployqt 部署。
     find_program(WINDEPLOYQT_EXECUTABLE windeployqt

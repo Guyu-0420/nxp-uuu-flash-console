@@ -380,6 +380,8 @@ void AppConfig::loadChips()
         QSettings settings(dir.filePath(file), QSettings::IniFormat);
         ChipConfig chip;
         chip.name = settings.value(QStringLiteral("chip/name")).toString();
+        chip.dirName = file;
+        chip.dirName.chop(QStringLiteral("-config.cfg").size());
         chip.protocol = settings.value(QStringLiteral("chip/protocol")).toString();
         settings.beginGroup(QStringLiteral("script"));
         const QStringList scriptKeys = settings.childKeys();

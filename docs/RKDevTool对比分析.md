@@ -1,7 +1,7 @@
 # RKDevTool 官方工具 vs 我们程序（逐项对比）
 
 对比对象：
-- 官方：`C:\Users\nxh03528\OneDrive - NXP\YJY\RKDevTool_v3.37_for_window`（预编译，无源码，含官方 PDF 手册）
+- 官方：`OneDrive - NXP/YJY/RKDevTool_v3.37_for_window`（预编译，无源码，含官方 PDF 手册）
 - 我们：`C:\dev\nxp-uuu-flash-console` 本地源码
 
 ---

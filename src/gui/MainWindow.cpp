@@ -2826,7 +2826,17 @@ void MainWindow::onFatChooseFile()
             "当前介质不支持 FAT 分区文件写入（仅 SD / eMMC）。"));
         return;
     }
-    QString startDir = m_tasks.config().lastDir();
+    // 预置文件优先：exe 同目录 assets/flash/<cfg 目录>/（随程序发布）。
+    QString startDir;
+    const QString cfgDir = activeChipConfig().dirName;
+    if (!cfgDir.isEmpty()) {
+        const QString shipped = QDir(QCoreApplication::applicationDirPath())
+            .filePath(QStringLiteral("assets/flash/%1").arg(cfgDir));
+        if (QDir(shipped).exists())
+            startDir = shipped;
+    }
+    if (startDir.isEmpty())
+        startDir = m_tasks.config().lastDir();
     if (startDir.isEmpty())
         startDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     const QString filter = m_fatDtbBtn->isChecked()
@@ -4453,13 +4463,12 @@ void MainWindow::updateUi()
         if (device.protocol.compare(QStringLiteral("FB"), Qt::CaseInsensitive) == 0) {
             // 板子在 Fastboot：读取分区、分区烧录都可用，只有整卡烧录才要串行下载。
             banner = QStringLiteral("板子在 Fastboot");
-            QStringList rows;
-            for (const DeviceInfo& item : devices)
-                rows << item.raw;
-            rows << QStringLiteral("Fastboot 下可「读取分区」、分区烧录（写 FAT 文件）。");
-            rows << QStringLiteral("整卡烧录需要串行下载（SDPS/SDP）："
-                                   "断电后保持串行下载拨码并重新上电，再执行「检测设备」。");
-            hint = rows.join(QLatin1Char('\n'));
+            if (devices.size() > 1) {
+                QStringList rows;
+                for (const DeviceInfo& item : devices)
+                    rows << item.raw;
+                hint = rows.join(QLatin1Char('\n'));
+            }
             bannerBg = QStringLiteral("#eff8ff");
             bannerFg = QStringLiteral("#175cd3");
             dot = QStringLiteral("#2e90fa");
