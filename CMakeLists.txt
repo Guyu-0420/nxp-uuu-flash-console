@@ -6,7 +6,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Network Widgets SerialPort Concurrent)
+# 无界面中心机服务端只需 Network；GUI 另需 Widgets / SerialPort。
+# Linux 上缺少 OpenGL 开发库时，Widgets 找不到也能编译无界面服务端。
+find_package(Qt6 6.5 REQUIRED COMPONENTS Network Concurrent)
+find_package(Qt6 6.5 QUIET COMPONENTS Widgets SerialPort)
+if(TARGET Qt6::Widgets AND TARGET Qt6::SerialPort)
+    set(UVS_GUI ON)
+else()
+    set(UVS_GUI OFF)
+    message(STATUS "未找到 Qt Widgets / SerialPort：只构建无界面中心机 uuu-release-server。")
+endif()
 
 file(GLOB UVS_CHIP_CFGS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/config/*-config.cfg")
 
@@ -52,6 +61,7 @@ function(uvs_copy_configs target)
     )
 endfunction()
 
+if(UVS_GUI)
 add_executable(uuu-flash-console
     src/main.cpp
     src/config/AppConfig.h
@@ -100,7 +110,9 @@ target_include_directories(uuu-flash-console PRIVATE src)
 target_link_libraries(uuu-flash-console PRIVATE Qt6::Network Qt6::Widgets Qt6::SerialPort Qt6::Concurrent)
 
 uvs_copy_configs(uuu-flash-console)
+endif()
 
+if(UVS_GUI)
 # uuu.exe 随程序打包：程序启动时会在自己所在目录找 uuu.exe，所以发布包必须把它放在 exe 同目录。
 # 优先用 -DUUU_EXE=<路径> 指定；否则依次查 third_party/uuu/uuu.exe 和 UUU_PATH 环境变量。找不到只警告，不影响编译。
 set(UUU_EXE "" CACHE FILEPATH "随程序打包的 uuu.exe 路径（留空则自动查找）")
@@ -141,6 +153,7 @@ endif()
 if(UUU_EXE AND EXISTS "${UUU_EXE}")
     install(FILES "${UUU_EXE}" DESTINATION .)
 endif()
+endif()
 
 # 无界面中心机：只依赖 Qt Core / Network，可在 Linux 上直接编译运行（无需 Widgets / OpenGL）。
 # 与带界面的「中心机分发」页共用同一套 ReleaseHttpServer / ReleaseStore。
@@ -155,13 +168,15 @@ target_include_directories(uuu-release-server PRIVATE src)
 target_link_libraries(uuu-release-server PRIVATE Qt6::Core Qt6::Network)
 install(TARGETS uuu-release-server RUNTIME DESTINATION .)
 
-if(MSVC)
+if(MSVC AND UVS_GUI)
     target_compile_options(uuu-flash-console PRIVATE /utf-8)
 endif()
 
 if(WIN32)
-    set_target_properties(uuu-flash-console PROPERTIES WIN32_EXECUTABLE TRUE)
-    target_sources(uuu-flash-console PRIVATE assets/app.rc)
+    if(UVS_GUI)
+        set_target_properties(uuu-flash-console PROPERTIES WIN32_EXECUTABLE TRUE)
+        target_sources(uuu-flash-console PRIVATE assets/app.rc)
+    endif()
 
     # Windows 运行时依赖：清理 build 目录后重新构建也能直接运行，避免「找不到 DLL」弹窗。
     if(MINGW)
@@ -183,23 +198,27 @@ if(WIN32)
         )
     endfunction()
 
-    uvs_copy_runtime_dlls(uuu-flash-console)
     uvs_copy_runtime_dlls(uuu-release-server)
+    if(UVS_GUI)
+        uvs_copy_runtime_dlls(uuu-flash-console)
+    endif()
 
-    # Qt 的 DLL 与插件（platforms/qwindows.dll 等）用官方 windeployqt 部署。
-    find_program(WINDEPLOYQT_EXECUTABLE windeployqt
-        HINTS "${Qt6_DIR}/../../../bin")
-    if(WINDEPLOYQT_EXECUTABLE)
-        add_custom_command(TARGET uuu-flash-console POST_BUILD
-            COMMAND "${WINDEPLOYQT_EXECUTABLE}"
-                --no-translations --no-system-d3d-compiler --no-opengl-sw
-                "$<TARGET_FILE:uuu-flash-console>"
-        )
+    if(UVS_GUI)
+        # Qt 的 DLL 与插件（platforms/qwindows.dll 等）用官方 windeployqt 部署。
+        find_program(WINDEPLOYQT_EXECUTABLE windeployqt
+            HINTS "${Qt6_DIR}/../../../bin")
+        if(WINDEPLOYQT_EXECUTABLE)
+            add_custom_command(TARGET uuu-flash-console POST_BUILD
+                COMMAND "${WINDEPLOYQT_EXECUTABLE}"
+                    --no-translations --no-system-d3d-compiler --no-opengl-sw
+                    "$<TARGET_FILE:uuu-flash-console>"
+            )
+        endif()
     endif()
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND UVS_GUI)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
 
     add_executable(release-http-tests tests/ReleaseHttpTest.cpp
